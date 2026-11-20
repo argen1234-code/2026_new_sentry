@@ -45,7 +45,7 @@ colcon build --symlink-install \
 `stm32_ws/` 下并行维护两套独立工程，详见 [`stm32_ws/README.md`](../stm32_ws/README.md)：
 `stm32_ws/legacy/` 是本节介绍的原有固件（CMake + Ninja）；
 `stm32_ws/sentinel/` 是上游 [threfire/Sentinel](https://github.com/threfire/Sentinel)
-代码，使用 Keil MDK-ARM，构建方式不同，不要混用。
+代码，现已移植到 GCC/CMake（见 2.1），Keil MDK-ARM 工程保留作对照，两种构建不要混用。
 
 以下为 `legacy/` 固件：
 
@@ -118,6 +118,33 @@ ros2 topic echo /usb_bridge/state
 ```
 
 STM32 枚举为 `0483:5740`（`Printk DM 02`），节点自动查找，不依赖 `/dev/ttyACM` 编号。
+
+### 2.1 sentinel 固件（GCC + CMake）
+
+`stm32_ws/sentinel/` 使用 `arm-none-eabi-gcc` + CMake/Ninja，构建脚本在
+`stm32_ws/sentinel/gcc/`（链接脚本 `STM32H723VGTx_FLASH.ld`，RW/heap/stack 放 RAM_D1）。
+
+```bash
+cd stm32_ws/sentinel/gcc
+cmake --preset default 2>/dev/null || cmake -S . -B build -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=toolchain.cmake
+cmake --build build
+```
+
+- 源文件清单由 Keil 工程派生（`gcc/sources.cmake`），新增文件需同时加入；
+- USB 产品名是 `STM32 Virtual ComPort`，VID:PID 仍是 `0483:5740`；
+- 烧录（会复位 MCU，电机若不断电会进入 `state=13` 通讯丢失，固件会在模式沿自动清错+使能）：
+
+```bash
+export OPENOCD_SCRIPTS=~/.local/opt/xpack-openocd-0.12.0-7/openocd/scripts
+cd stm32_ws/sentinel/gcc/build
+openocd -f interface/cmsis-dap.cfg -f target/stm32h7x.cfg \
+  -c "program sentinel_fw.elf verify reset exit"
+```
+
+> **注意**：构建只重新链接 `sentinel_fw.elf`，不会刷新 `sentinel_fw.bin`。
+> 核对运行镜像时请用 `arm-none-eabi-objcopy -O binary sentinel_fw.elf /tmp/x.bin`
+> 现导出的结果比对，不要拿旧的 `.bin`（见 `docs/pitfalls.md` 第 39 条）。
 
 ## 3. 部署到机器人
 

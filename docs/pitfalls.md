@@ -600,3 +600,48 @@
 - **验证方式**：清理后单栈启动，`ros2 topic hz /diagnostics` 正常、`/map` 有发布者、
   `ros2 action send_goal` 能收到 result。
 - **日期**：2026-11-13
+
+## 37. 达妙反馈 `state=13` 是「通讯丢失」锁存故障，单发使能 0xFC 无效
+
+- **现象**：MCU 复位而电机不断电后，roll（含大 yaw、pitch）反馈 `state` 一直是 13，
+  MIT 位置指令被忽略，roll 不动；整车断电重启后恢复（`state` 变 1）。
+  补发多少次 `0xFC` 使能都没用，原 Keil 固件同样失败。
+- **根因**：达妙反馈字节高 4 位是故障码：`0xD(13)=通讯丢失`，是驱动器在总线静默
+  （MCU 复位期间约 2.5 s）后**锁存**的保护故障。锁存后必须先发 **清除错误 `0xFB`**，
+  再发 `0xFC` 使能。固件里只有使能/存零点命令，没有清错命令。
+- **修正**：`bsp_fdcan.c` 新增 `MOTOR_Clear_err[8]={FF×7,0xFB}` 与 `Motor_Clear_err()`；
+  `gimbal_behaviour.c` 在总模式变化沿检测「反馈新鲜且 `state==13`」后，**连续下发 0xFB + 0xFC**。
+  其它故障码（8–12、14）与健康电机零操作。
+- **涉及文件**：`stm32_ws/sentinel/User/BSP/bsp_fdcan.c/.h`、
+  `stm32_ws/sentinel/User/APP_Support/gimbal/gimbal_behaviour.c`
+- **验证方式**：录包 `/gimbal/roll_debug`：`motor_state` 13→1，`roll_pos` 走向 +87°，`roll_tor` 明显增大。
+  命令字节与电控 `can_bsp.c` 的 `MOTOR_Clear_err` 一致（双源确认）。
+- **日期**：2026-11-20
+
+## 38. 清错后电机上报 `state=0`，补使能不能用 `state==13` 做前提
+
+- **现象**：加了清错后，录包里 `motor_state` 从 13 变成 **0**，但 `roll_pos` 依然不动，
+  `roll_tor` 只有噪声量级——清错成功、使能没发。
+- **根因**：0 = 无故障但**未使能**。第一版把使能放在 50 ms 后的定时服务里，并再次检查
+  `state==13` 才发 `0xFC`，此时状态已是 0，条件不成立，使能被自己跳过。
+- **修正**：清错与使能**背靠背连续下发**（与电控 `double_yaw_pitch.c` 的
+  `Motor_clear_err(); Motor_enable();` 写法一致），去掉定时服务与二次判断；
+  是否动作只看进入时是否为 13。
+- **涉及文件**：`stm32_ws/sentinel/User/APP_Support/gimbal/gimbal_behaviour.c`
+- **验证方式**：同一录包话题，`motor_state` 13→1；反汇编确认 `Motor_Clear_err` 与 `Motor_ENABLE`
+  四对相邻调用。
+- **日期**：2026-11-20
+
+## 39. 构建只重新链接 ELF，`sentinel_fw.bin` 不刷新，用它比对 flash 会误判
+
+- **现象**：改完固件、`cmake --build` 成功，烧录后行为像"新代码没进去"。
+  用 `sentinel_fw.bin` 与 OpenOCD 导出的 flash 比对，报不一致且长度对不上。
+- **根因**：CMake 目标只产出 ELF，`.bin` 是上次构建留下的**陈旧文件**（本次 mtime 停在 17:27）。
+  ELF 导出长度 0x1d820，旧 bin 为 0x1d7b8，误判为"没烧进去"。
+- **修正**：判断运行镜像一律用 `sentinel_fw.elf` 现导出：
+  `arm-none-eabi-objcopy -O binary sentinel_fw.elf /tmp/from_elf.bin` 再与 flash 比对；
+  需要 `.bin` 时显式重新 `objcopy`。
+- **涉及文件**：`stm32_ws/sentinel/gcc/CMakeLists.txt`
+- **验证方式**：`openocd -c "init; halt; dump_image ...; resume"` 导出 flash，
+  与 ELF 导出逐字节一致（0 差异），且有效长度 0x1d820。
+- **日期**：2026-11-20

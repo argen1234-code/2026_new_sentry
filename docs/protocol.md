@@ -158,11 +158,22 @@ Jetson 与 STM32 之间的第一条链路使用 USB CDC，协议事实源：
 | USB VID:PID | `0483:5740` |
 | 设备名 | `Printk DM 02` |
 | 帧格式 | `AA 55 \| id \| seq \| len \| payload \| xor` |
-| 主机命令 | `0x01` 心跳（2 B）、`0x10` `UnifiedCmd`（45 B） |
-| MCU 上报 | `0x81` 兼容状态（40 B）、`0x82` 心跳（8 B）、`0x83` 四轮状态（58 B）、`0x84` IMU 状态（58 B） |
+| 主机命令 | `0x01` 心跳（2 B）、`0x10` `UnifiedCmd`（45 B）、`0x11` `HostHello`（8 B，1 Hz） |
+| MCU 上报 | `0x81` 兼容状态（40 B）、`0x82` 心跳（8 B）、`0x83` 四轮状态（58 B）、`0x84` IMU 状态（58 B）、`0x86` 云台状态（20 B）、`0x87` roll 调试（32 B，临时诊断） |
 | 链路超时 | 500 ms 无主机帧则清除命令有效位 |
 | 周期 | 命令 50 Hz，`0x81/0x83/0x84` 各 50 Hz，心跳 10 Hz |
-| ROS 话题 | `/usb_bridge/state`、`/chassis/state`、`/imu/data`、`/joint_states`、`/diagnostics` |
+| ROS 话题 | `/usb_bridge/state`、`/chassis/state`、`/imu/data`、`/joint_states`、`/gimbal/state`、`/gimbal/roll_debug`、`/diagnostics` |
+
+`0x10` 的 `chassis_mode` 使用主机语义：`0` = STOP，`1` = TRANSLATE；
+`chassis_status` bit2 = `HOST_ONLY`（本帧为上位机自主控制，无遥控）。
+`0x81` 的 status 位：`0x0001` 主机在线、`0x0002` INS OK、`0x0004` **遥控真实在位**、
+`0x0008` 云台反馈 OK、`0x0010` 遥控在线、`0x0020` **遥控已接管**、`0x0040` **收紧状态（roll 未抬起）**。
+遥控器一旦出现立即接管，主机命令被屏蔽（接管沿蜂鸣提示）。
+
+`0x87` 负载（32 B）：`u32 ts | i32 roll_pos | i32 roll_set | i32 roll_vel | i32 roll_tor |
+i32 yaw_pos | u16 flags | u8 motor_state | u8 motor_mode | u32 rsv`，单位 µdeg / mdeg/s / mN·m。
+`flags`：bit0 目标抬起、bit1 动作中、bit2 控制允许、bit3 反馈就绪、bit4 已抬起、
+bit5 主机链路、bit6 遥控接管、bit7 摩擦轮、bit8 拨弹。
 
 轮序固定为 `RR, FL, RL, FR`；`0x10` 的 `chassis_status` bit0 为 `CMD_VALID`，
 bit1 为 `CMD_MOTION_ENABLE`，MCU 还要求命令在 100 ms 内到达。
@@ -174,9 +185,13 @@ bit1 为 `CMD_MOTION_ENABLE`，MCU 还要求命令在 100 ms 内到达。
 `usb_bridge` 无需修改即可驱动新固件：
 
 - USB 产品名是 `STM32 Virtual ComPort`，VID:PID 仍是 `0483:5740`；
-- 下行 `0x01/0x10` 由兼容通道解析，其余字节交给 uproto；
-- 上行 `0x81/0x82/0x83/0x84` 由 `chassis_move`、3508 反馈和 HWT906 组装；
-- 旧协议主机在线时暂停 uproto 发送，避免两种帧交错。
+- 下行 `0x01/0x10/0x11` 由兼容通道解析，其余字节交给 uproto；
+- 上行 `0x81/0x82/0x83/0x84` 由 `chassis_move`、3508 反馈和 HWT906 组装，
+  `0x86` 云台状态、`0x87` roll 调试由云台实测值组装；
+- 旧协议主机在线时暂停 uproto 发送，避免两种帧交错；
+- 主机只给「次顶层」语义（底盘平移速度、大 yaw 角速度、高层模式），
+  关节级动作全部由固件既有状态机完成；
+- 同一 tick 连续两次 CDC 发送，第二次会返回 BUSY 被丢——发送失败必须重试。
 
 模式映射、四轮数组顺序和验证清单见
 [`stm32_ws/sentinel/UPSTREAM.md`](../stm32_ws/sentinel/UPSTREAM.md)。
