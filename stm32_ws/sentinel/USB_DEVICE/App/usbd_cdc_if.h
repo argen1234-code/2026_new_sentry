@@ -116,8 +116,7 @@ extern USBD_CDC_ItfTypeDef USBD_Interface_fops_HS;
 uint8_t CDC_Transmit_HS(uint8_t* Buf, uint16_t Len);
 
 /* USER CODE BEGIN EXPORTED_FUNCTIONS */
-/* 环形缓冲发送：多帧背靠背写入时不会因 USB 忙而丢帧 */
-uint32_t usb_cdc_write_queued(const uint8_t *data, uint32_t len);
+
 /* USER CODE END EXPORTED_FUNCTIONS */
 
 /**

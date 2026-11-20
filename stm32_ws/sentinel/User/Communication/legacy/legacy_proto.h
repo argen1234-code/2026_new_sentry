@@ -1,14 +1,16 @@
 /**
   * @file       legacy_proto.h
-  * @brief      旧版 Jetson <-> STM32 USB 桥协议（纯逻辑，无 HAL 依赖）
-  * @details    帧格式与 stm32_ws/legacy/Component/Communication/Src/communication_usb.h
+  * @brief      上位机（Jetson）<-> STM32 USB CDC 桥协议（纯逻辑，无 HAL 依赖）
+  * @details    帧格式与 ROS 侧 ros_ws/src/sentry_hardware/usb_bridge/usb_bridge/protocol.py
   *             完全一致：
   *
   *                 AA 55 | id | seq | len | payload[len] | xor
   *                 xor = id ^ seq ^ len ^ payload[0] ^ ... ^ payload[len-1]
   *
-  *             本文件只做收发编解码和命令映射，不访问任何外设，便于在 PC 上
-  *             用 tools/host_tests/legacy_proto_test.c 做协议单元测试。
+  *             本文件只做收发编解码，不访问任何外设，便于在 PC 上做协议单元测试。
+  *
+  *             上位机只使用“次顶层”语义：底盘平移速度、云台大 yaw 角速度、高层模式；
+  *             不包含任何关节角/电流/电机目标命令。
   */
 
 #ifndef LEGACY_PROTO_H
@@ -20,7 +22,7 @@
 extern "C" {
 #endif
 
-/* ========================= 帧常量（与 legacy 固件一致） ========================= */
+/* ========================= 帧常量 ========================= */
 #define LEGACY_SOF0                       0xAAu
 #define LEGACY_SOF1                       0x55u
 #define LEGACY_MAX_PAYLOAD                64u
@@ -28,35 +30,59 @@ extern "C" {
 
 #define LEGACY_ID_HOST_HEARTBEAT          0x01u
 #define LEGACY_ID_UNIFIED_CMD             0x10u
+#define LEGACY_ID_HOST_HELLO              0x11u
 #define LEGACY_ID_MCU_STATE               0x81u
 #define LEGACY_ID_MCU_HEARTBEAT           0x82u
 #define LEGACY_ID_WHEEL_STATE             0x83u
 #define LEGACY_ID_IMU_STATE               0x84u
+#define LEGACY_ID_GIMBAL_STATE            0x86u
+#define LEGACY_ID_ROLL_DEBUG              0x87u   /* 临时诊断：roll 控制量/反馈 */
 
 #define LEGACY_UNIFIED_CMD_LEN            45u
+#define LEGACY_HOST_HELLO_LEN             8u
 #define LEGACY_MCU_STATE_LEN              40u
 #define LEGACY_MCU_HEARTBEAT_LEN          8u
-#define LEGACY_WHEEL_STATE_LEN            58u
-#define LEGACY_IMU_STATE_LEN              58u
+#define LEGACY_GIMBAL_STATE_LEN           20u
+#define LEGACY_ROLL_DEBUG_LEN             32u
 
 /* UnifiedCmd.chassis_status 位定义 */
 #define LEGACY_CMD_VALID                  0x0001u
 #define LEGACY_CMD_MOTION_ENABLE          0x0002u
+#define LEGACY_CMD_HOST_ONLY              0x0004u  /* 主：该帧为上位机自主控制（无遥控） */
 
-/* 旧固件 ChassisMode 枚举（stm32_ws/legacy 的 chassis.h） */
-#define LEGACY_CHASSIS_MODE_STOP          0
-#define LEGACY_CHASSIS_MODE_NO_FOLLOW     2
-#define LEGACY_CHASSIS_MODE_FOLLOW_YAW    3
-#define LEGACY_CHASSIS_MODE_SPIN          5
+/* 0x81 status 位定义（在旧语义基础上扩展） */
+#define LEGACY_STATE_HOST_ONLINE          0x0001u
+#define LEGACY_STATE_INS_OK               0x0002u
+#define LEGACY_STATE_GIMBAL_FB_OK         0x0008u
+#define LEGACY_STATE_RC_ONLINE            0x0010u
+#define LEGACY_STATE_RC_PRESENT           0x0004u  /* 真实遥控在位（SBUS 帧新鲜），与主机代填区分 */
+#define LEGACY_STATE_RC_OVERRIDE          0x0020u
+#define LEGACY_STATE_STOWED               0x0040u  /* roll 未抬起（收起态） */
 
-/* 上游 sentinel 的底盘模式编号（comm_app 的 gimbal_on_chassis 注释） */
-#define SENTINEL_CHASSIS_MODE_NO_FOLLOW   0
-#define SENTINEL_CHASSIS_MODE_FOLLOW      1
-#define SENTINEL_CHASSIS_MODE_SPIN        2
-#define SENTINEL_CHASSIS_MODE_NO_MOVE     3
+/* 0x86 flags 位定义 */
+#define LEGACY_GIMBAL_FLAG_ENCODER_OK     0x01u
+#define LEGACY_GIMBAL_FLAG_LIFTED         0x02u
+#define LEGACY_GIMBAL_FLAG_HOST_ACTIVE    0x04u
+
+/* ========================= 上位机专用模式（新增，不改原有 GIMBAL_TOTAL_*） =========================
+ * 这两个编号只存在于“上位机命令”语义里，由 behavior 层映射到现有模式：
+ *   HOST_STOP      -> GIMBAL_TOTAL_MOTIONLESS
+ *   HOST_TRANSLATE -> GIMBAL_TOTAL_FOLLOW（收起态下底盘即 YAW_HOLD：只平移、航向锁定）
+ * 未知编号一律按 HOST_STOP 处理（安全优先）。
+ */
+#define LEGACY_HOST_MODE_STOP             0
+#define LEGACY_HOST_MODE_TRANSLATE        1
+
+/* 协议版本（与 ROS 侧 PROTOCOL_VERSION 一致） */
+#define LEGACY_PROTOCOL_VERSION           1u
+
+/* 大 yaw 角速度符号（实车标定项：+1 或 -1） */
+#ifndef LEGACY_HOST_YAW_SIGN
+#define LEGACY_HOST_YAW_SIGN              1.0f
+#endif
 
 /**
- * @brief 一个完整的旧协议帧（已通过 xor 校验）
+ * @brief 一个完整的帧（已通过 xor 校验）
  */
 typedef struct
 {
@@ -67,17 +93,17 @@ typedef struct
 } legacy_frame_t;
 
 /**
- * @brief UnifiedCmd 解码结果
+ * @brief UnifiedCmd 解码结果（字段与 ROS 侧一致）
  */
 typedef struct
 {
     int32_t delta_yaw_udeg;
     int32_t delta_pitch_udeg;
     uint16_t gimbal_status;
-    int32_t vx_mm_s;
-    int32_t vy_mm_s;
-    int32_t wz_mdeg_s;
-    int32_t chassis_mode;
+    int32_t vx_mm_s;          /* 底盘平移 x（车体系，mm/s） */
+    int32_t vy_mm_s;          /* 底盘平移 y（车体系，mm/s） */
+    int32_t wz_mdeg_s;        /* 展开态：大 yaw 角速度（mdeg/s） */
+    int32_t chassis_mode;     /* LEGACY_HOST_MODE_* */
     uint16_t chassis_status;
     uint8_t fire_on;
     int32_t fire_mode;
@@ -86,8 +112,17 @@ typedef struct
 } legacy_unified_cmd_t;
 
 /**
+ * @brief HostHello 解码结果
+ */
+typedef struct
+{
+    uint16_t version;
+    uint16_t caps;
+    uint32_t seq;
+} legacy_host_hello_t;
+
+/**
  * @brief 增量帧解析器
- * @details buf 只需容纳“尚未判定”的字节：最长候选帧 51 B。
  */
 typedef struct
 {
@@ -97,24 +132,18 @@ typedef struct
     uint32_t errors;
 } legacy_parser_t;
 
-/** @brief 非旧协议字节的透传回调（交给 uproto 解析器） */
+/** @brief 非本协议字节的透传回调（交给 uproto 解析器） */
 typedef void (*legacy_pass_fn)(uint8_t byte, void *user);
 
-/** @brief 完整旧协议帧回调 */
+/** @brief 完整帧回调 */
 typedef void (*legacy_frame_fn)(const legacy_frame_t *frame, void *user);
 
 void legacy_parser_init(legacy_parser_t *parser);
 
 /**
  * @brief 增量喂入接收字节
- * @param[in,out] parser   解析器
- * @param[in]     data     新到字节
- * @param[in]     len      字节数
- * @param[in]     pass     非旧协议字节透传回调，可为 NULL
- * @param[in]     on_frame 完整帧回调，可为 NULL
- * @param[in]     user     回调上下文
- * @details      识别 0x01/0x10 两种主机帧；其余字节原样交给 pass，
- *               因此 uproto 数据流可以与旧协议共存于同一条 USB CDC 上。
+ * @details 只把 0x01(len=2)/0x10(len=45)/0x11(len=8) 识别为本协议主机帧，
+ *          其余字节原样交给 pass，使 uproto 数据流可与本协议共用同一条 USB CDC。
  */
 void legacy_parser_feed(legacy_parser_t *parser,
                         const uint8_t *data,
@@ -125,11 +154,6 @@ void legacy_parser_feed(legacy_parser_t *parser,
 
 /**
  * @brief 组帧
- * @param[out] out          输出缓冲，至少 LEGACY_MAX_FRAME 字节
- * @param[in]  msg_id       消息 ID
- * @param[in]  seq          序列号
- * @param[in]  payload      负载，可为 NULL
- * @param[in]  payload_len  负载长度，<= LEGACY_MAX_PAYLOAD
  * @retval 帧总长度；参数非法返回 0
  */
 uint16_t legacy_encode_frame(uint8_t *out,
@@ -138,43 +162,20 @@ uint16_t legacy_encode_frame(uint8_t *out,
                              const uint8_t *payload,
                              uint8_t payload_len);
 
-/**
- * @brief 解码 UnifiedCmd
- * @retval 1 成功；0 帧 ID/长度不符
- */
+/** @brief 解码 UnifiedCmd；返回 1 成功，0 帧 ID/长度不符 */
 uint8_t legacy_decode_unified_cmd(const legacy_frame_t *frame,
                                   legacy_unified_cmd_t *out);
 
-/**
- * @brief 把旧协议底盘命令翻译成上游 sentinel 的底盘模式与速度
- * @details - chassis_status 必须同时带 CMD_VALID 和 CMD_MOTION_ENABLE，
- *            否则视为安全停车（速度清零、模式切到 no-move）；
- *          - 旧模式 2 (NoFollow) -> 上游 0，3 (FollowGimbalYaw) -> 1，
- *            5 (Spin) -> 2，Stop/未知模式 -> 3 (no-move)。
- * @param[in]  in           旧协议命令
- * @param[out] vx_mm_s      上游命令 vx
- * @param[out] vy_mm_s      上游命令 vy
- * @param[out] wz_mdeg_s    上游命令 wz
- * @param[out] upstream_mode 上游模式编号
- */
-void legacy_map_chassis_cmd(const legacy_unified_cmd_t *in,
-                            int32_t *vx_mm_s,
-                            int32_t *vy_mm_s,
-                            int32_t *wz_mdeg_s,
-                            int32_t *upstream_mode);
+/** @brief 解码 HostHello；返回 1 成功 */
+uint8_t legacy_decode_host_hello(const legacy_frame_t *frame,
+                                 legacy_host_hello_t *out);
 
-/**
- * @brief 把小端字节流读成定长整数/浮点（不依赖对齐）
- */
+/** @brief 小端读写 */
 uint16_t legacy_read_u16(const uint8_t *p);
 uint32_t legacy_read_u32(const uint8_t *p);
 int32_t legacy_read_i32(const uint8_t *p);
 uint64_t legacy_read_u64(const uint8_t *p);
 float legacy_read_f32(const uint8_t *p);
-
-/**
- * @brief 写小端整数/浮点
- */
 void legacy_write_u16(uint8_t *p, uint16_t v);
 void legacy_write_u32(uint8_t *p, uint32_t v);
 void legacy_write_i32(uint8_t *p, int32_t v);

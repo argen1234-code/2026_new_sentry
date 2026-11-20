@@ -195,10 +195,12 @@ static void start_usb_tx_if_idle(void)
     USBD_CDC_TransmitPacket(&hUsbDeviceHS);
 }
 
-/* 写入 USB 发送环形缓冲（任务上下文），返回实际入队字节数。
- * uproto 与 legacy_bridge 共用，避免同时抢占 CDC_Transmit_HS。 */
-uint32_t usb_cdc_write_queued(const uint8_t *data, uint32_t len)
+/* proto_port_write閿涙艾鐨? data 閸忋儵妲﹂敍灞肩瑝闂冭�??
+   鏉╂柨娲�??圭偤妾崗銉╂Е閻ㄥ嫬鐡ч懞鍌涙殶閿涘牆褰查懗钘夌毈�??? len閿涘苯缍嬮梼鐔峰灙缁屾椽妫挎稉宥堝喕閺冭绱氶妴?
+*/
+static size_t proto_port_write(void *user, const uint8_t *data, size_t len)
 {
+    (void)user;
     if (data == NULL || len == 0) return 0;
 
     __disable_irq();
@@ -231,7 +233,7 @@ uint32_t usb_cdc_write_queued(const uint8_t *data, uint32_t len)
     /* 婵�?��?�鐏? USB 缁屾椽妫介敍�?冃曢崣鎴濆絺闁緤绱欐导姘躬鐎瑰本鍨氶崶鐐剁殶闁插瞼鎴风紒顓ㄧ�? */
     start_usb_tx_if_idle();
 
-    return (uint32_t)to_write;
+    return (size_t)to_write;
 }
 
 /* USER CODE END PRIVATE_FUNCTIONS_DECLARATION */

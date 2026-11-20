@@ -140,3 +140,9 @@ temp/
 !ThirdParty/**
 !ThirdParty/**/*.lib
 !ThirdParty/**/*.a
+
+# 文档和 CSV 文件
+*.[mM][dD]
+*.[cC][sS][vV]
+![rR][eE][aA][dD][mM][eE].[mM][dD]
+!工程架构审查与规范化方向.md

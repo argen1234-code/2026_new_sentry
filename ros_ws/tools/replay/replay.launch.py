@@ -60,7 +60,6 @@ def generate_launch_description():
         DeclareLaunchArgument("crop", default_value="true"),
         DeclareLaunchArgument("local_radius", default_value="6.0"),
         DeclareLaunchArgument("ext_radius", default_value="12.0"),
-        DeclareLaunchArgument("chassis_model", default_value="test_chassis"),
         DeclareLaunchArgument("rviz", default_value="false"),
     ]
 
@@ -136,7 +135,6 @@ def generate_launch_description():
         include("sentry_description", "description.launch.py", {
             "use_sim_time": "true",
             "use_rviz": "false",
-            "chassis_model": LaunchConfiguration("chassis_model"),
         }),
         include("pb2025_nav_bringup", "navigation_launch.py", {
             "params_file": LaunchConfiguration("params_file"),

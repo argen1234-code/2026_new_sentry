@@ -28,69 +28,43 @@
 #endif
 
 /* 拨弹轮控制参数 */
-#ifndef SHOOT_STRUM_LONG_PRESS_TORQUE_NM
-#define SHOOT_STRUM_LONG_PRESS_TORQUE_NM 0.5f
+#ifndef SHOOT_STRUM_SPEED_RAD_S
+#define SHOOT_STRUM_SPEED_RAD_S (3.0f * PI)
 #endif
-
-#ifndef SHOOT_STRUM_SINGLE_TORQUE_FF_NM
-#define SHOOT_STRUM_SINGLE_TORQUE_FF_NM 6.0f
+#ifndef SHOOT_STRUM_SPEED_KP
+#define SHOOT_STRUM_SPEED_KP 0.0f
 #endif
-
-#ifndef SHOOT_STRUM_SINGLE_FF_TIME_MS
-#define SHOOT_STRUM_SINGLE_FF_TIME_MS 100U
+#ifndef SHOOT_STRUM_SPEED_KD
+#define SHOOT_STRUM_SPEED_KD 1.2f
 #endif
-
-#ifndef SHOOT_STRUM_SINGLE_FF_RELEASE_MS
-#define SHOOT_STRUM_SINGLE_FF_RELEASE_MS 80U
-#endif
-
-#ifndef SHOOT_STRUM_SINGLE_FF_FILTER_ALPHA
-#define SHOOT_STRUM_SINGLE_FF_FILTER_ALPHA 0.9f
-#endif
-
-#ifndef SHOOT_STRUM_TORQUE_PID_KP
-#define SHOOT_STRUM_TORQUE_PID_KP 7.60f
-#endif
-
-#ifndef SHOOT_STRUM_TORQUE_PID_KI
-#define SHOOT_STRUM_TORQUE_PID_KI 0.0f
-#endif
-
-#ifndef SHOOT_STRUM_TORQUE_PID_KD
-#define SHOOT_STRUM_TORQUE_PID_KD 0.20f
-#endif
-
-#ifndef SHOOT_STRUM_TORQUE_PID_MAX_OUT
-#define SHOOT_STRUM_TORQUE_PID_MAX_OUT 7.5f
-#endif
-
-#ifndef SHOOT_STRUM_TORQUE_PID_MAX_IOUT
-#define SHOOT_STRUM_TORQUE_PID_MAX_IOUT 7.5f
-#endif
-
-#ifndef SHOOT_STRUM_POS_DEADBAND
-#define SHOOT_STRUM_POS_DEADBAND 0.02f
+#ifndef SHOOT_STRUM_SPEED_TORQUE_FF_NM
+#define SHOOT_STRUM_SPEED_TORQUE_FF_NM 0.8f // 持续拨弹沿转动方向的前馈力矩，单位 N*m
 #endif
 
 /* 摩擦轮目标与保护配置 */
-#ifndef SHOOT_FRIC_TARGET_SPEED_RPM
-#define SHOOT_FRIC_TARGET_SPEED_RPM 5130  // 三路摩擦轮统一目标转速，单位 rpm
+#ifndef SHOOT_FRIC_WHEEL_RADIUS_M
+#define SHOOT_FRIC_WHEEL_RADIUS_M 0.020f  // 摩擦轮半径，单位 m
 #endif
 
-#ifndef SHOOT_FRIC_WHEEL_RADIUS_M
-#define SHOOT_FRIC_WHEEL_RADIUS_M 0.03f   // 摩擦轮半径，单位 m
+#ifndef SHOOT_FRIC_TARGET_SPEED_MPS
+#define SHOOT_FRIC_TARGET_SPEED_MPS 22.0f  // 摩擦轮线速度目标，单位 m/s
+#endif
+
+#ifndef SHOOT_FRIC_TARGET_SPEED_RPM
+#define SHOOT_FRIC_TARGET_SPEED_RPM \
+    (SHOOT_FRIC_TARGET_SPEED_MPS * 60.0f / (2.0f * PI * SHOOT_FRIC_WHEEL_RADIUS_M))
 #endif
 
 #ifndef SHOOT_FRIC_MAX_CURRENT
-#define SHOOT_FRIC_MAX_CURRENT 5       // 三路摩擦轮电流上限，单位 A
+#define SHOOT_FRIC_MAX_CURRENT 3       // 三路摩擦轮电流上限，单位 A
 #endif
 
 #ifndef SHOOT_FRIC_CURRENT_CMD_FULL_SCALE
-#define SHOOT_FRIC_CURRENT_CMD_FULL_SCALE 16384.0f
+#define SHOOT_FRIC_CURRENT_CMD_FULL_SCALE 10000.0f
 #endif
 
 #ifndef SHOOT_FRIC_CURRENT_FULL_SCALE_A
-#define SHOOT_FRIC_CURRENT_FULL_SCALE_A 20.0f
+#define SHOOT_FRIC_CURRENT_FULL_SCALE_A 10.0f
 #endif
 
 #ifndef SHOOT_FRIC_OUTPUT_TORQUE_CONSTANT_NM_PER_A
@@ -191,7 +165,7 @@
 #endif
 
 #ifndef SHOOT_FRIC1_FF_CURRENT
-#define SHOOT_FRIC1_FF_CURRENT 3.2f        // fric1 固定前馈电流，单位 A
+#define SHOOT_FRIC1_FF_CURRENT 1.0f        // fric1 固定前馈电流，单位 A
 #endif
 
 #ifndef SHOOT_FRIC1_FF_DURATION_MS
@@ -211,7 +185,7 @@
 #endif
 
 #ifndef SHOOT_FRIC2_FF_CURRENT
-#define SHOOT_FRIC2_FF_CURRENT 3.2f        // fric2 固定前馈电流，单位 A
+#define SHOOT_FRIC2_FF_CURRENT 1.0f        // fric2 固定前馈电流，单位 A
 #endif
 
 #ifndef SHOOT_FRIC2_FF_DURATION_MS
@@ -231,7 +205,7 @@
 #endif
 
 #ifndef SHOOT_FRIC3_FF_CURRENT
-#define SHOOT_FRIC3_FF_CURRENT 3.2f        // fric3 固定前馈电流，单位 A
+#define SHOOT_FRIC3_FF_CURRENT 1.0f        // fric3 固定前馈电流，单位 A
 #endif
 
 #ifndef SHOOT_FRIC3_FF_DURATION_MS
@@ -327,6 +301,11 @@ typedef struct
     uint16_t heat;
     uint16_t heat_cool_ticks;
     bool heat_limit_active;
+    bool friction_control_active;
+    bool friction_online;
+    bool friction_feedback_ready;
+    uint8_t friction_can_send_status;
+    int16_t friction_can_cmd[3];
 } shoot_task_control_t;
 
 extern shoot_task_control_t shoot_task_control;

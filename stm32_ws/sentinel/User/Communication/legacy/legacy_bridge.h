@@ -1,17 +1,11 @@
 /**
   * @file       legacy_bridge.h
-  * @brief      上游固件对旧版 usb_bridge 协议的兼容通道
-  * @details    在不改动 ROS 侧 sentry_hardware/usb_bridge 的前提下，让
-  *             sentinel 固件能够被现有 Jetson 链路直接驱动：
-  *
-  *             - 下行：解析 `AA 55 | id | seq | len | payload | xor` 的
-  *               UnifiedCmd（0x10）与心跳（0x01），映射到上游
-  *               gimbal_chassis_cmd_t，并复用 comm_app 的遥控注入链路；
-  *             - 上行：按旧格式周期回发 0x81 / 0x82 / 0x83 / 0x84。
-  *
-  *             与 uproto 共存：未被识别的字节原样交给 uproto 解析器；
-  *             只有检测到旧协议主机在线时，才暂停 uproto 发送，避免两种
-  *             帧在同一 CDC 流中交错。
+  * @brief      上位机（Jetson）USB 桥：与遥控并列的输入 + 状态回传
+  * @details    设计原则（重要）：
+  *              - 上位机只提供“次顶层”语义：底盘平移速度、大 yaw 角速度、高层模式；
+  *              - 不写关节角、不写电流、不绕过任何机械联锁（抬放安全角/反馈/底盘静止等）；
+  *              - 遥控优先：遥控摇杆有输入或拨杆变化时，上位机命令立即失效并上报；
+  *              - 上位机链路有效时，可代替 DBUS 作为“在线”依据（比赛时遥控被收走）。
   */
 
 #ifndef LEGACY_BRIDGE_H
@@ -19,42 +13,48 @@
 
 #include <stdint.h>
 
-#include "../channel/gimbal/gimbal_channel.h"
 #include "legacy_proto.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* 旧固件的命令新鲜度与主机在线超时 */
-#ifndef LEGACY_BRIDGE_CMD_TIMEOUT_MS
-#define LEGACY_BRIDGE_CMD_TIMEOUT_MS   100u
-#endif
+/* 命令/链路超时（毫秒） */
+#define LEGACY_BRIDGE_CMD_TIMEOUT_MS      100u
+#define LEGACY_BRIDGE_LINK_TIMEOUT_MS     500u
 
-#ifndef LEGACY_BRIDGE_LINK_TIMEOUT_MS
-#define LEGACY_BRIDGE_LINK_TIMEOUT_MS  500u
-#endif
-
-/* 状态回传周期，与旧固件保持一致（20 ms / 100 ms） */
-#ifndef LEGACY_BRIDGE_STATE_PERIOD_MS
-#define LEGACY_BRIDGE_STATE_PERIOD_MS  20u
-#endif
-
-#ifndef LEGACY_BRIDGE_HEARTBEAT_PERIOD_MS
+/* 状态回传周期（毫秒） */
+#define LEGACY_BRIDGE_STATE_PERIOD_MS     20u
+#define LEGACY_BRIDGE_GIMBAL_PERIOD_MS    10u
 #define LEGACY_BRIDGE_HEARTBEAT_PERIOD_MS 100u
-#endif
+
+/* 遥控接管判据：摇杆超过该计数视为人在操作 */
+#define LEGACY_BRIDGE_RC_DEADBAND         40
 
 /**
- * @brief 初始化兼容通道（清零解析器与缓存）
+ * @brief 上位机控制输入（behavior 层读取）
  */
+typedef struct
+{
+    uint8_t active;         /**< 命令新鲜且 VALID：可以读取数值 */
+    uint8_t motion_enable;  /**< 允许运动：MOTION_ENABLE + 版本匹配 + 未被遥控接管 */
+    uint8_t mode;           /**< LEGACY_HOST_MODE_*（上位机专用模式） */
+    uint8_t overridden;     /**< 1 = 已被遥控接管，上位机命令失效 */
+    float vx_mps;           /**< 底盘平移 x（车体系） */
+    float vy_mps;           /**< 底盘平移 y（车体系） */
+    float yaw_rate_rps;     /**< 展开态：大 yaw 角速度 */
+    uint32_t last_cmd_ms;   /**< 最近一次有效命令的时间戳 */
+} host_ctrl_t;
+
+/** @brief 初始化 */
 void legacy_bridge_init(void);
 
 /**
- * @brief 把 USB CDC 收到的字节送入兼容通道
- * @param[in] data 收到的字节
- * @param[in] len  字节数
- * @param[in] pass 非旧协议字节的透传回调（通常转给 uproto），可为 NULL
- * @param[in] user 透传上下文
+ * @brief 喂入 USB CDC 收到的字节
+ * @param[in] data 字节
+ * @param[in] len  长度
+ * @param[in] pass 非本协议字节的透传回调（交给 uproto），可为 NULL
+ * @param[in] user 透传回调上下文
  */
 void legacy_bridge_feed_rx(const uint8_t *data,
                            uint32_t len,
@@ -62,24 +62,18 @@ void legacy_bridge_feed_rx(const uint8_t *data,
                            void *user);
 
 /**
- * @brief 周期任务：主机在线时回发旧格式状态帧
- * @details 需在通信任务循环中按 <= 20 ms 周期调用。
+ * @brief 周期调用（建议 10 ms 以内）：超时判定、遥控优先级、状态帧发送
  */
 void legacy_bridge_tick(void);
 
-/**
- * @brief 旧协议主机是否在线（最近 500 ms 内收到过合法帧）
- */
-uint8_t legacy_bridge_active(void);
+/** @brief 读取上位机控制输入（只读，永不为 NULL） */
+const host_ctrl_t *legacy_bridge_host_ctrl(void);
 
-/**
- * @brief 取最新的底盘命令
- * @param[out] out 上位机格式的底盘命令
- * @retval 1 命令有效且未超过 100 ms；0 无可用命令
- * @details 返回的 vx/vy/wz/mode 已经翻译成上游语义；命令过期后返回 0，
- *          调用方必须回到安全停车状态。
- */
-uint8_t legacy_bridge_get_chassis_cmd(gimbal_chassis_cmd_t *out);
+/** @brief 上位机链路是否有效（用于代替 DBUS 在线判定） */
+uint8_t legacy_bridge_host_link_active(void);
+
+/** @brief 是否已被遥控接管 */
+uint8_t legacy_bridge_rc_override_active(void);
 
 #ifdef __cplusplus
 }

@@ -30,13 +30,14 @@
 #include "../../core/platform.h"
 #include "../../core/uproto.h"
 #include "../shared/protocol_ids.h" /* 引入统一的 MUX 消息类型与通道号 */
-#include "../../legacy/legacy_bridge.h" /* 旧版 usb_bridge 兼容通道 */
 #include "bsp_dwt.h"
 #include "bsp_tim24.h"
 #include "gimbal_task.h"
 #include "hwt_imu.h"
 #include "auto_aim.h"
+#include "detect_task.h"
 #include "remote_control.h"
+#include "../../legacy/legacy_bridge.h"
 
 /* 任务配置与通道参数统一放在 comm_app_config.h 中（见 comm_app.h） */
 
@@ -316,7 +317,6 @@ void comm_app_task(void *arg) {
     extern USBD_HandleTypeDef hUsbDeviceHS;
     MX_USB_DEVICE_Init();
     usb_cdc_port_init();
-    legacy_bridge_init();
 #if defined(TFMINI_ENABLE) && (TFMINI_ENABLE == 1)
     /* Init TFmini RX early; do not wait for USB enumeration. */
     tfmini_uart_init(&huart10);
@@ -331,12 +331,18 @@ void comm_app_task(void *arg) {
     usb_cdc_port_bind_uproto(&proto_ctx);
     ch_uproto_register_rx(&g_bind);
     setup_channels();
+    legacy_bridge_init();
 
     for(;;) {
 #if COMM_PROTO_ENABLE
         usb_cdc_port_poll_rx();
         uproto_tick(&proto_ctx);
         legacy_bridge_tick();
+        /* 上位机链路有效时，代替 DBUS 作为“遥控在线”依据（比赛时遥控被收走）。
+         * 真实遥控仍通过 SBUS 中断刷新同一项，二者哪个在都视为在线。 */
+        if (legacy_bridge_host_link_active() != 0u) {
+            detect_hook(DBUS_TOE);
+        }
         camera_channel_tick(&g_camera);
         ch_uproto_arbiter_tick(&g_bind);
         chmgr_tick(&g_mgr);
@@ -479,91 +485,37 @@ static void gimbal_on_referee_query(void *user)
     g_referee_force_pub = 1u;
 }
 
-/**
- * @brief          把底盘速度/模式写入遥控器通道
- * @details        沿用上游原有的换算关系，仅把来源抽象成参数，
- *                 使 uproto 与 legacy_bridge 共用同一段注入逻辑。
- */
-static void comm_apply_chassis_cmd(const gimbal_chassis_cmd_t *cmd)
-{
-    RC_ctrl_t *rc = comm_get_rc_ptr();
-    float vx_m_s;
-    float vy_m_s;
-    float wz_rad_s;
-    int32_t ch_x;
-    int32_t ch_y;
-    int32_t ch_wz;
-
-    if(!rc || !cmd)
-        return;
-
-    vx_m_s = (float)cmd->vx_mm_s * 0.001f;
-    vy_m_s = (float)cmd->vy_mm_s * 0.001f;
-    wz_rad_s = (float)cmd->wz_mdeg_s * kMdegToRad;
-    ch_x = (int32_t)(vx_m_s / CHASSIS_VX_RC_SEN);
-    ch_y = (int32_t)(-vy_m_s / CHASSIS_VY_RC_SEN);
-    ch_wz = (int32_t)(-wz_rad_s / 0.01f);
-
-    ch_x = clamp_i32(ch_x, -660, 660);
-    ch_y = clamp_i32(ch_y, -660, 660);
-    ch_wz = clamp_i32(ch_wz, -660, 660);
-
-    rc->rc.ch[CHASSIS_X_CHANNEL] = (int16_t)ch_x;
-    rc->rc.ch[CHASSIS_Y_CHANNEL] = (int16_t)ch_y;
-    rc->rc.ch[CHASSIS_WZ_CHANNEL] = (int16_t)ch_wz;
-
-    switch(cmd->mode) {
-        default:
-        case 0: /* no follow yaw */
-            rc->rc.s[CHASSIS_MODE_CHANNEL] = (char)RC_SW_DOWN;
-            rc->rc.s[CHASSIS_FOLLOW_CHANNEL] = (char)RC_SW_UP;
-            break;
-        case 1: /* follow gimbal yaw */
-            rc->rc.s[CHASSIS_MODE_CHANNEL] = (char)RC_SW_DOWN;
-            rc->rc.s[CHASSIS_FOLLOW_CHANNEL] = (char)RC_SW_DOWN;
-            break;
-        case 2: /* spin */
-            rc->rc.s[CHASSIS_MODE_CHANNEL] = (char)RC_SW_UP;
-            rc->rc.s[CHASSIS_FOLLOW_CHANNEL] = (char)RC_SW_MID;
-            break;
-        case 3: /* no move */
-            rc->rc.s[CHASSIS_MODE_CHANNEL] = (char)RC_SW_MID;
-            rc->rc.s[CHASSIS_FOLLOW_CHANNEL] = (char)RC_SW_MID;
-            break;
-    }
-}
-
 static void comm_apply_host_controls(uint64_t now_us)
 {
     const uint64_t timeout_us = (uint64_t)COMM_HOST_CMD_TIMEOUT_MS * 1000ULL;
     uint8_t fire_active = 0u;
     uint8_t chassis_active = 0u;
-    uint8_t legacy_active = 0u;
-    gimbal_chassis_cmd_t legacy_cmd;
 
-    if(comm_autoaim_enabled()) {
-        if(g_host_fire.valid && (now_us - g_host_fire.rx_us) <= timeout_us)
-            fire_active = 1u;
-        if(g_host_chassis.valid && (now_us - g_host_chassis.rx_us) <= timeout_us)
-            chassis_active = 1u;
-
-        if(g_host_fire.valid && !fire_active) {
-            g_host_fire.valid = 0u;
-            g_host_fire.single_pulse_until_us = 0;
-        }
-        if(g_host_chassis.valid && !chassis_active) {
-            g_host_chassis.valid = 0u;
-        }
-    } else {
+    if(!comm_autoaim_enabled()) {
         g_host_fire.valid = 0u;
         g_host_chassis.valid = 0u;
         g_host_fire.single_pulse_until_us = 0;
+        if(g_rc_injected) {
+            comm_clear_rc_injection();
+            g_rc_injected = 0u;
+        }
+        return;
     }
 
-    /* 旧协议主机（Jetson usb_bridge）不依赖自瞄开关，独立生效 */
-    legacy_active = legacy_bridge_get_chassis_cmd(&legacy_cmd);
+    if(g_host_fire.valid && (now_us - g_host_fire.rx_us) <= timeout_us)
+        fire_active = 1u;
+    if(g_host_chassis.valid && (now_us - g_host_chassis.rx_us) <= timeout_us)
+        chassis_active = 1u;
 
-    if(!fire_active && !chassis_active && !legacy_active) {
+    if(g_host_fire.valid && !fire_active) {
+        g_host_fire.valid = 0u;
+        g_host_fire.single_pulse_until_us = 0;
+    }
+    if(g_host_chassis.valid && !chassis_active) {
+        g_host_chassis.valid = 0u;
+    }
+
+    if(!fire_active && !chassis_active) {
         if(g_rc_injected) {
             comm_clear_rc_injection();
             g_rc_injected = 0u;
@@ -575,10 +527,42 @@ static void comm_apply_host_controls(uint64_t now_us)
     if(!rc)
         return;
 
-    if(legacy_active) {
-        comm_apply_chassis_cmd(&legacy_cmd);
-    } else if(chassis_active) {
-        comm_apply_chassis_cmd(&g_host_chassis.cmd);
+    if(chassis_active) {
+        const float vx_m_s = (float)g_host_chassis.cmd.vx_mm_s * 0.001f;
+        const float vy_m_s = (float)g_host_chassis.cmd.vy_mm_s * 0.001f;
+        const float wz_rad_s = (float)g_host_chassis.cmd.wz_mdeg_s * kMdegToRad;
+
+        int32_t ch_x = (int32_t)(vx_m_s / CHASSIS_VX_RC_SEN);
+        int32_t ch_y = (int32_t)(-vy_m_s / CHASSIS_VY_RC_SEN);
+        int32_t ch_wz = (int32_t)(-wz_rad_s / 0.01f);
+
+        ch_x = clamp_i32(ch_x, -660, 660);
+        ch_y = clamp_i32(ch_y, -660, 660);
+        ch_wz = clamp_i32(ch_wz, -660, 660);
+
+        rc->rc.ch[CHASSIS_X_CHANNEL] = (int16_t)ch_x;
+        rc->rc.ch[CHASSIS_Y_CHANNEL] = (int16_t)ch_y;
+        rc->rc.ch[CHASSIS_WZ_CHANNEL] = (int16_t)ch_wz;
+
+        switch(g_host_chassis.cmd.mode) {
+            default:
+            case 0: /* no follow yaw */
+                rc->rc.s[CHASSIS_MODE_CHANNEL] = (char)RC_SW_DOWN;
+                rc->rc.s[CHASSIS_FOLLOW_CHANNEL] = (char)RC_SW_UP;
+                break;
+            case 1: /* follow gimbal yaw */
+                rc->rc.s[CHASSIS_MODE_CHANNEL] = (char)RC_SW_DOWN;
+                rc->rc.s[CHASSIS_FOLLOW_CHANNEL] = (char)RC_SW_DOWN;
+                break;
+            case 2: /* spin */
+                rc->rc.s[CHASSIS_MODE_CHANNEL] = (char)RC_SW_UP;
+                rc->rc.s[CHASSIS_FOLLOW_CHANNEL] = (char)RC_SW_MID;
+                break;
+            case 3: /* no move */
+                rc->rc.s[CHASSIS_MODE_CHANNEL] = (char)RC_SW_MID;
+                rc->rc.s[CHASSIS_FOLLOW_CHANNEL] = (char)RC_SW_MID;
+                break;
+        }
     } else {
         rc->rc.ch[CHASSIS_X_CHANNEL] = 0;
         rc->rc.ch[CHASSIS_Y_CHANNEL] = 0;

@@ -14,11 +14,27 @@ MAX_PAYLOAD = 64
 
 ID_HOST_HEARTBEAT = 0x01
 ID_UNIFIED_CMD = 0x10
+ID_HOST_HELLO = 0x11
 ID_MCU_STATE = 0x81
 ID_MCU_HEARTBEAT = 0x82
 ID_WHEEL_STATE = 0x83
 ID_IMU_STATE = 0x84
 ID_ODOM_STATE = 0x85
+ID_GIMBAL_STATE = 0x86
+ID_ROLL_DEBUG = 0x87
+
+# 与固件 User/Communication/legacy/legacy_proto.h 保持同步
+PROTOCOL_VERSION = 1
+
+# 上位机专用模式（固件 behavior 层映射到现有模式）
+HOST_MODE_STOP = 0
+HOST_MODE_TRANSLATE = 1
+
+# 上位机控制帧（UnifiedCmd）使用的模式计数字段含义：
+#   vx_mm_s / vy_mm_s : 底盘平移（车体系）
+#   wz_mdeg_s         : 展开态大 yaw 角速度；收起态固件忽略
+#   chassis_mode      : HOST_MODE_*
+#   chassis_status    : bit0 VALID / bit1 MOTION_ENABLE / bit2 HOST_ONLY
 
 # Keep these layouts in sync with
 # stm32_ws/legacy/Component/Communication/Src/communication_usb.h.
@@ -29,6 +45,12 @@ WHEEL_STATE_FMT = '<IBBHH4f4f4B4B4h'
 IMU_STATE_FMT = '<I3f3ff4fiBBI'
 # u32 ts, f32 x/y/yaw/gyro/vx/vy, u32 odom_seq, u16 age_ms, u8 valid, u8 rsv
 ODOM_STATE_FMT = '<I6fIHBB'
+# u16 version, u16 caps, u32 seq
+HOST_HELLO_FMT = '<HHI'
+# u32 ts, i32 enc_yaw_udeg, i32 yaw_rate_mdeg_s, i32 pitch_udeg, u8 mode, u8 flags, u16 rsv
+GIMBAL_STATE_FMT = '<IiiiBBH'
+# u32 ts, i32 roll_pos/set/vel/tor/yaw, u16 flags, u8 state, u8 mode, u32 rsv
+ROLL_DEBUG_FMT = '<IiiiiiHBBI'
 
 UNIFIED_CMD_LEN = struct.calcsize(UNIFIED_CMD_FMT)
 MCU_STATE_LEN = struct.calcsize(MCU_STATE_FMT)
@@ -36,6 +58,8 @@ MCU_HEARTBEAT_LEN = struct.calcsize(MCU_HEARTBEAT_FMT)
 WHEEL_STATE_LEN = struct.calcsize(WHEEL_STATE_FMT)
 IMU_STATE_LEN = struct.calcsize(IMU_STATE_FMT)
 ODOM_STATE_LEN = struct.calcsize(ODOM_STATE_FMT)
+HOST_HELLO_LEN = struct.calcsize(HOST_HELLO_FMT)
+GIMBAL_STATE_LEN = struct.calcsize(GIMBAL_STATE_FMT)
 
 assert UNIFIED_CMD_LEN == 45
 assert MCU_STATE_LEN == 40
@@ -43,10 +67,29 @@ assert MCU_HEARTBEAT_LEN == 8
 assert WHEEL_STATE_LEN == 58
 assert IMU_STATE_LEN == 58
 assert ODOM_STATE_LEN == 36
+assert HOST_HELLO_LEN == 8
+assert GIMBAL_STATE_LEN == 20
+ROLL_DEBUG_LEN = struct.calcsize(ROLL_DEBUG_FMT)
+assert ROLL_DEBUG_LEN == 32
 
 # UnifiedCmd chassis_status bits (must match communication_usb.h).
 CMD_VALID = 0x0001
 CMD_MOTION_ENABLE = 0x0002
+CMD_HOST_ONLY = 0x0004
+
+# 0x81 status 位（与固件 legacy_proto.h 一致）
+STATE_HOST_ONLINE = 0x0001
+STATE_INS_OK = 0x0002
+STATE_GIMBAL_FB_OK = 0x0008
+STATE_RC_ONLINE = 0x0010
+STATE_RC_OVERRIDE = 0x0020
+STATE_STOWED = 0x0040
+STATE_RC_PRESENT = 0x0004  # 真实遥控在位（SBUS 帧新鲜）
+
+# 0x86 flags 位
+GIMBAL_FLAG_ENCODER_OK = 0x01
+GIMBAL_FLAG_LIFTED = 0x02
+GIMBAL_FLAG_HOST_ACTIVE = 0x04
 
 
 @dataclass(frozen=True)
@@ -92,6 +135,12 @@ def encode_frame(msg_id, seq, payload):
 def encode_host_heartbeat(seq, mode=3, flags=0):
     payload = struct.pack('<BB', mode & 0xFF, flags & 0xFF)
     return encode_frame(ID_HOST_HEARTBEAT, seq, payload)
+
+
+def encode_host_hello(seq, version=PROTOCOL_VERSION, caps=0):
+    payload = struct.pack(HOST_HELLO_FMT, int(version) & 0xFFFF, int(caps) & 0xFFFF,
+                          int(seq) & 0xFFFFFFFF)
+    return encode_frame(ID_HOST_HELLO, seq, payload)
 
 
 def encode_unified_cmd(seq, cmd, host_ts_ns=None):
@@ -183,6 +232,40 @@ def decode_odom_state(payload):
         'odom_seq': values[7],
         'age_ms': values[8],
         'valid': bool(values[9]),
+    }
+
+
+def decode_gimbal_state(payload):
+    if len(payload) != GIMBAL_STATE_LEN:
+        raise ValueError(f'gimbal state length {len(payload)} != {GIMBAL_STATE_LEN}')
+    ts, enc_yaw, yaw_rate, pitch, mode, flags, _rsv = struct.unpack(GIMBAL_STATE_FMT, payload)
+    return {
+        'mcu_ts_ms': ts,
+        'enc_yaw_udeg': enc_yaw,
+        'yaw_rate_mdeg_s': yaw_rate,
+        'pitch_udeg': pitch,
+        'mode': mode,
+        'flags': flags,
+        'lifted': bool(flags & GIMBAL_FLAG_LIFTED),
+        'host_active': bool(flags & GIMBAL_FLAG_HOST_ACTIVE),
+    }
+
+
+def decode_roll_debug(payload):
+    if len(payload) != ROLL_DEBUG_LEN:
+        raise ValueError(f'roll debug length {len(payload)} != {ROLL_DEBUG_LEN}')
+    ts, pos, setpoint, vel, tor, yaw, flags, state, mode, _rsv = struct.unpack(
+        ROLL_DEBUG_FMT, payload)
+    return {
+        'mcu_ts_ms': ts,
+        'roll_pos_udeg': pos,
+        'roll_set_udeg': setpoint,
+        'roll_vel_mdeg_s': vel,
+        'roll_tor_mnm': tor,
+        'yaw_pos_udeg': yaw,
+        'flags': flags,
+        'motor_state': state,
+        'motor_mode': mode,
     }
 
 

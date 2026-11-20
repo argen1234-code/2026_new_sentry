@@ -1,6 +1,6 @@
 /**
   * @file       legacy_proto.c
-  * @brief      旧版 USB 桥协议编解码与命令映射实现
+  * @brief      上位机 USB 桥协议编解码实现
   */
 
 #include "legacy_proto.h"
@@ -114,7 +114,7 @@ uint16_t legacy_encode_frame(uint8_t *out,
 
 /**
  * @brief 返回候选帧总长；0 表示不是本协议的主机帧
- * @details 只接受旧固件实际会发送的两种主机帧，防止把 uproto 帧误吞。
+ * @details 只接受本工程上位机实际会发送的三种帧，防止把 uproto 帧误吞。
  */
 static uint16_t legacy_expected_len(uint8_t msg_id, uint8_t len_field)
 {
@@ -125,6 +125,10 @@ static uint16_t legacy_expected_len(uint8_t msg_id, uint8_t len_field)
     if ((msg_id == LEGACY_ID_UNIFIED_CMD) && (len_field == (uint8_t)LEGACY_UNIFIED_CMD_LEN))
     {
         return (uint16_t)(5u + LEGACY_UNIFIED_CMD_LEN + 1u);
+    }
+    if ((msg_id == LEGACY_ID_HOST_HELLO) && (len_field == (uint8_t)LEGACY_HOST_HELLO_LEN))
+    {
+        return (uint16_t)(5u + LEGACY_HOST_HELLO_LEN + 1u);
     }
     return 0u;
 }
@@ -238,7 +242,7 @@ void legacy_parser_feed(legacy_parser_t *parser,
     }
 }
 
-/* ========================= UnifiedCmd ========================= */
+/* ========================= 解码 ========================= */
 
 uint8_t legacy_decode_unified_cmd(const legacy_frame_t *frame,
                                   legacy_unified_cmd_t *out)
@@ -271,66 +275,20 @@ uint8_t legacy_decode_unified_cmd(const legacy_frame_t *frame,
     return 1u;
 }
 
-void legacy_map_chassis_cmd(const legacy_unified_cmd_t *in,
-                            int32_t *vx_mm_s,
-                            int32_t *vy_mm_s,
-                            int32_t *wz_mdeg_s,
-                            int32_t *upstream_mode)
+uint8_t legacy_decode_host_hello(const legacy_frame_t *frame,
+                                 legacy_host_hello_t *out)
 {
-    int32_t vx = 0;
-    int32_t vy = 0;
-    int32_t wz = 0;
-    int32_t mode = SENTINEL_CHASSIS_MODE_NO_MOVE;
-
-    if (in != NULL)
+    if ((frame == NULL) || (out == NULL))
     {
-        const uint8_t valid = ((in->chassis_status & LEGACY_CMD_VALID) != 0u) ? 1u : 0u;
-        const uint8_t motion = ((in->chassis_status & LEGACY_CMD_MOTION_ENABLE) != 0u) ? 1u : 0u;
-
-        if ((valid != 0u) && (motion != 0u))
-        {
-            switch (in->chassis_mode)
-            {
-            case LEGACY_CHASSIS_MODE_NO_FOLLOW:
-                mode = SENTINEL_CHASSIS_MODE_NO_FOLLOW;
-                vx = in->vx_mm_s;
-                vy = in->vy_mm_s;
-                wz = in->wz_mdeg_s;
-                break;
-            case LEGACY_CHASSIS_MODE_FOLLOW_YAW:
-                mode = SENTINEL_CHASSIS_MODE_FOLLOW;
-                vx = in->vx_mm_s;
-                vy = in->vy_mm_s;
-                wz = in->wz_mdeg_s;
-                break;
-            case LEGACY_CHASSIS_MODE_SPIN:
-                mode = SENTINEL_CHASSIS_MODE_SPIN;
-                vx = in->vx_mm_s;
-                vy = in->vy_mm_s;
-                wz = in->wz_mdeg_s;
-                break;
-            default:
-                /* Stop / Raw / FollowChassisYaw / Balance 上游无对应模式 */
-                mode = SENTINEL_CHASSIS_MODE_NO_MOVE;
-                break;
-            }
-        }
+        return 0u;
     }
-
-    if (vx_mm_s != NULL)
+    if ((frame->msg_id != LEGACY_ID_HOST_HELLO) ||
+        (frame->payload_len != (uint8_t)LEGACY_HOST_HELLO_LEN))
     {
-        *vx_mm_s = vx;
+        return 0u;
     }
-    if (vy_mm_s != NULL)
-    {
-        *vy_mm_s = vy;
-    }
-    if (wz_mdeg_s != NULL)
-    {
-        *wz_mdeg_s = wz;
-    }
-    if (upstream_mode != NULL)
-    {
-        *upstream_mode = mode;
-    }
+    out->version = legacy_read_u16(&frame->payload[0]);
+    out->caps = legacy_read_u16(&frame->payload[2]);
+    out->seq = legacy_read_u32(&frame->payload[4]);
+    return 1u;
 }

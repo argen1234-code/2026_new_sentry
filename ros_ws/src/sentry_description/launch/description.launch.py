@@ -1,7 +1,9 @@
 """Publish the robot TF tree.
 
-`chassis_model` selects one of the bundled descriptions; `.xacro` files are
-expanded here, plain `.urdf` files are read as-is.
+Loads the official 2026 sentry description (`urdf/sentry_2026_full.urdf`, the
+full CAD assembly with four mecanum wheels and the four-axis gimbal).
+`.xacro` files given through `robot_description_file` are expanded here, plain
+`.urdf` files are read as-is.
 """
 
 import os
@@ -19,23 +21,13 @@ from nav2_common.launch import RewrittenYaml
 
 def launch_setup(context: LaunchContext):
     description_share = get_package_share_directory("sentry_description")
-    chassis_model = context.launch_configurations.get("chassis_model", "sentry_2026")
     override = context.launch_configurations.get("robot_description_file", "")
 
-    models = {
-        # 2026 official chassis + gimbal export (default).
-        "sentry_2026": "sentry_2026_static.urdf",
-        # Previous mecanum training car, kept as a fallback.
-        "mecanum": "mecanum_static.urdf",
-        # Earlier steering-wheel sentry export, kept as a fallback.
-        "sentry": "robot.urdf",
-        # Real test chassis, CAD export (default).
-        "test_chassis": "test_chassis.urdf.xacro",
-    }
     if override:
         urdf_path = override
     else:
-        urdf_path = os.path.join(description_share, "urdf", models[chassis_model])
+        urdf_path = os.path.join(
+            description_share, "urdf", "sentry_2026_full.urdf")
 
     if urdf_path.endswith((".xacro", ".urdf.xacro")):
         robot_description = xacro.process_file(urdf_path).toxml()
@@ -97,18 +89,9 @@ def generate_launch_description():
         DeclareLaunchArgument("namespace", default_value=""),
         DeclareLaunchArgument("use_sim_time", default_value="false"),
         DeclareLaunchArgument(
-            "chassis_model",
-            default_value="test_chassis",
-            choices=["sentry_2026", "mecanum", "sentry", "test_chassis"],
-            description=(
-                "Static robot model: 2026 official chassis, mecanum training chassis, "
-                "the earlier steering sentry, or the test chassis CAD export"
-            ),
-        ),
-        DeclareLaunchArgument(
             "robot_description_file",
             default_value="",
-            description="Explicit URDF path; overrides chassis_model when non-empty",
+            description="Explicit URDF/xacro path; overrides the bundled 2026 description",
         ),
         DeclareLaunchArgument(
             "description_params_file",

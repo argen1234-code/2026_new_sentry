@@ -11,11 +11,17 @@ import time
 import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
-from sentry_interfaces.msg import UnifiedCmd
+from sentry_interfaces.msg import GimbalState, UnifiedCmd
 
-from .protocol import CMD_MOTION_ENABLE, CMD_VALID
+from .protocol import (
+    CMD_HOST_ONLY,
+    CMD_MOTION_ENABLE,
+    CMD_VALID,
+    HOST_MODE_STOP,
+    HOST_MODE_TRANSLATE,
+)
 
-# ChassisModeNoFollow in stm32_ws/legacy/Component/Controller/Chassis/chassis.h.
+# 兼容旧参数名的默认值（新固件使用 HOST_MODE_*）。
 CHASSIS_MODE_NO_FOLLOW = 2
 CHASSIS_MODE_STOP = 0
 
@@ -52,6 +58,13 @@ class CmdVelToUnified(Node):
         # 1.2 -> 1.88 rad/s，雷达 yaw 与里程计陀螺互相印证）。这里按实测增益压回去，
         # 不烧固件。1/1.70 = 0.59；每 tick 重读，可 `ros2 param set` 现场改。
         self.declare_parameter('wz_gain', 1.0)
+        # 导航基准 = body（雷达/IMU 系）。底盘系与 body 之间差一个云台 yaw：
+        #   v_chassis = R(frame_yaw) * R(-gimbal_yaw) * v_body
+        # gimbal_yaw = enc_yaw * gimbal_yaw_sign + gimbal_yaw_offset（实车标定项）。
+        self.declare_parameter('gimbal_yaw_sign', 1.0)
+        self.declare_parameter('gimbal_yaw_offset', 0.0)
+        # wz 只在云台展开（roll 已抬）时下发给大 yaw；收起态固件会锁 yaw，发了也无效。
+        self.declare_parameter('allow_gimbal_yaw', True)
 
         self.enable_motion = bool(self.get_parameter('enable_motion').value)
         self.max_vx = float(self.get_parameter('max_vx').value)
@@ -64,7 +77,10 @@ class CmdVelToUnified(Node):
         topic = str(self.get_parameter('cmd_vel_topic').value)
         self.pub = self.create_publisher(UnifiedCmd, '/unified_cmd', 10)
         self.create_subscription(Twist, topic, self.on_cmd_vel, 10)
+        self.create_subscription(GimbalState, '/gimbal/state', self.on_gimbal_state, 10)
 
+        self.gimbal_yaw_rad = 0.0
+        self.gimbal_lifted = False
         self.last_twist = None
         self.last_twist_time = 0.0
         self.timer = self.create_timer(1.0 / max(1.0, rate), self.tick)
@@ -92,11 +108,19 @@ class CmdVelToUnified(Node):
         self.last_twist = msg
         self.last_twist_time = time.monotonic()
 
+    def on_gimbal_state(self, msg):
+        # 编码器微度 -> rad；符号/零位为实车标定项
+        raw = msg.enc_yaw_udeg / 1e6 * math.pi / 180.0
+        self.gimbal_yaw_rad = (
+            raw * float(self.get_parameter('gimbal_yaw_sign').value)
+            + float(self.get_parameter('gimbal_yaw_offset').value))
+        self.gimbal_lifted = bool(msg.lifted)
+
     def tick(self):
         cmd = UnifiedCmd()
 
         if not self._motion_enabled():
-            cmd.chassis_mode = CHASSIS_MODE_STOP
+            cmd.chassis_mode = HOST_MODE_STOP
             cmd.chassis_status = 0
             self.pub.publish(cmd)
             return
@@ -106,30 +130,36 @@ class CmdVelToUnified(Node):
         if stale:
             # No fresh /cmd_vel: stop, but keep publishing so the MCU does not
             # latch a timeout fault.
-            cmd.chassis_mode = CHASSIS_MODE_STOP
+            cmd.chassis_mode = HOST_MODE_STOP
             cmd.chassis_status = 0
             self.pub.publish(cmd)
             return
 
-        # v_fw = R(frame_yaw) * v_ros, i.e. the commanded planar velocity is
-        # rotated into the chassis frame before it reaches the MCU.
-        yaw = float(self.get_parameter('frame_yaw').value)
+        # 导航基准是 body（雷达/IMU，随云台转）；底盘只平移。
+        # 先把 body 速度旋到“去掉云台 yaw”的方向，再按轮系安装偏角旋到底盘内部系：
+        #   v_chassis = R(frame_yaw) * R(-gimbal_yaw) * v_body
+        yaw = float(self.get_parameter('frame_yaw').value) - self.gimbal_yaw_rad
         c, s = math.cos(yaw), math.sin(yaw)
-        vx_ros = self.last_twist.linear.x
-        vy_ros = self.last_twist.linear.y
-        vx = self._clamp(c * vx_ros - s * vy_ros, self.max_vx)
-        vy = self._clamp(s * vx_ros + c * vy_ros, self.max_vy)
-        wz = self._clamp(
-            float(self.get_parameter('sign_wz').value)
-            * float(self.get_parameter('wz_gain').value)
-            * self.last_twist.angular.z,
-            self.max_wz)
+        vx_body = self.last_twist.linear.x
+        vy_body = self.last_twist.linear.y
+        vx = self._clamp(c * vx_body - s * vy_body, self.max_vx)
+        vy = self._clamp(s * vx_body + c * vy_body, self.max_vy)
+
+        # wz -> 大 yaw 角速度；收起态固件锁 yaw，这里直接不发
+        if bool(self.get_parameter('allow_gimbal_yaw').value) and self.gimbal_lifted:
+            wz = self._clamp(
+                float(self.get_parameter('sign_wz').value)
+                * float(self.get_parameter('wz_gain').value)
+                * self.last_twist.angular.z,
+                self.max_wz)
+        else:
+            wz = 0.0
 
         cmd.vx_mm_s = int(round(vx * 1000.0))
         cmd.vy_mm_s = int(round(vy * 1000.0))
         cmd.wz_mdeg_s = int(round(wz * 180000.0 / math.pi))
-        cmd.chassis_mode = self.chassis_mode
-        cmd.chassis_status = CMD_VALID | CMD_MOTION_ENABLE
+        cmd.chassis_mode = HOST_MODE_TRANSLATE
+        cmd.chassis_status = CMD_VALID | CMD_MOTION_ENABLE | CMD_HOST_ONLY
         self.pub.publish(cmd)
 
 

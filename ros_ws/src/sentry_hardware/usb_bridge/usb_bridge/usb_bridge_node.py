@@ -20,7 +20,8 @@ from nav_msgs.msg import Odometry
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from sensor_msgs.msg import Imu, JointState
-from sentry_interfaces.msg import ChassisState, UnifiedCmd, UsbBridgeState
+from std_msgs.msg import Float64MultiArray
+from sentry_interfaces.msg import ChassisState, GimbalState, UnifiedCmd, UsbBridgeState
 from tf2_ros import TransformBroadcaster
 
 import serial
@@ -28,16 +29,25 @@ from serial.tools import list_ports
 
 from .protocol import (
     FrameParser,
+    ID_GIMBAL_STATE,
+    ID_ROLL_DEBUG,
     ID_IMU_STATE,
     ID_MCU_HEARTBEAT,
     ID_MCU_STATE,
     ID_ODOM_STATE,
     ID_WHEEL_STATE,
+    STATE_HOST_ONLINE,
+    STATE_RC_ONLINE,
+    STATE_RC_OVERRIDE,
+    STATE_STOWED,
     ZeroUnifiedCmd,
+    decode_gimbal_state,
+    decode_roll_debug,
     decode_imu_state,
     decode_mcu_state,
     decode_odom_state,
     decode_wheel_state,
+    encode_host_hello,
     encode_host_heartbeat,
     encode_unified_cmd,
 )
@@ -108,6 +118,7 @@ class UsbBridge(Node):
         self.seq = 0
         self.last_open_attempt = 0.0
         self.last_heartbeat = 0.0
+        self.last_hello = 0.0
         self.last_cmd = None
         self.last_cmd_time = 0.0
         self.last_rx_time = 0.0
@@ -136,9 +147,14 @@ class UsbBridge(Node):
         self.chassis_pub = self.create_publisher(ChassisState, '/chassis/state', 10)
         self.imu_pub = self.create_publisher(Imu, '/imu/data', 10)
         self.odom_pub = self.create_publisher(Odometry, '/wheel_odom', 10)
+        self.gimbal_pub = self.create_publisher(GimbalState, '/gimbal/state', 10)
+        self.roll_debug_pub = self.create_publisher(Float64MultiArray, '/gimbal/roll_debug', 10)
         self.tf_broadcaster = TransformBroadcaster(self) if self.odom_publish_tf else None
         self.joint_pub = self.create_publisher(JointState, 'serial/joint_states_raw', 10)
         self.diag_pub = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
+        # 最近一帧 0x81 的链路/接管/收起位，供诊断与 /gimbal/state 合并使用
+        self.last_mcu_status = 0
+        self.gimbal_state = None
         self.create_subscription(UnifiedCmd, '/unified_cmd', self.on_unified_cmd, 10)
 
         self.create_timer(self.poll_period, self.poll_rx)
@@ -296,6 +312,37 @@ class UsbBridge(Node):
                 self._track_seq(frame.seq, 'last_odom_seq', 'odom_seq_gaps')
                 self.odom_state = state
                 self.publish_odom_state(state)
+            elif frame.msg_id == ID_GIMBAL_STATE:
+                self.rx_frames += 1
+                try:
+                    state = decode_gimbal_state(frame.payload)
+                except ValueError as exc:
+                    self.get_logger().warn(f'Bad gimbal state frame: {exc}',
+                                           throttle_duration_sec=2.0)
+                    continue
+                self.gimbal_state = state
+                self.publish_gimbal_state(state)
+            elif frame.msg_id == ID_ROLL_DEBUG:
+                self.rx_frames += 1
+                try:
+                    state = decode_roll_debug(frame.payload)
+                except ValueError as exc:
+                    self.get_logger().warn(f'Bad roll debug frame: {exc}',
+                                           throttle_duration_sec=2.0)
+                    continue
+                msg = Float64MultiArray()
+                msg.data = [
+                    float(state['mcu_ts_ms']),
+                    float(state['roll_pos_udeg']),
+                    float(state['roll_set_udeg']),
+                    float(state['roll_vel_mdeg_s']),
+                    float(state['roll_tor_mnm']),
+                    float(state['yaw_pos_udeg']),
+                    float(state['flags']),
+                    float(state['motor_state']),
+                    float(state['motor_mode']),
+                ]
+                self.roll_debug_pub.publish(msg)
             elif frame.msg_id == ID_MCU_HEARTBEAT:
                 self.rx_frames += 1
             else:
@@ -316,6 +363,11 @@ class UsbBridge(Node):
             return
 
         now = time.monotonic()
+
+        # 版本握手：固件收到 HostHello 后才允许 MOTION_ENABLE（版本不符则拒绝运动）
+        if now - self.last_hello >= 1.0:
+            self.last_hello = now
+            self._write(encode_host_hello(self._next_seq()))
 
         if now - self.last_heartbeat >= 0.1:
             self.last_heartbeat = now
@@ -338,7 +390,22 @@ class UsbBridge(Node):
     # ------------------------------------------------------------------
     # State publishing / diagnostics
     # ------------------------------------------------------------------
+    def publish_gimbal_state(self, state):
+        msg = GimbalState()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'gimbal_big_yaw'
+        msg.mcu_ts_ms = state['mcu_ts_ms']
+        msg.enc_yaw_udeg = state['enc_yaw_udeg']
+        msg.yaw_rate_mdeg_s = state['yaw_rate_mdeg_s']
+        msg.pitch_udeg = state['pitch_udeg']
+        msg.mode = state['mode']
+        msg.flags = state['flags']
+        msg.lifted = state['lifted']
+        msg.host_active = state['host_active']
+        self.gimbal_pub.publish(msg)
+
     def publish_state(self, state):
+        self.last_mcu_status = int(state.get('status', 0))
         msg = UsbBridgeState()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'stm32'

@@ -45,6 +45,15 @@
 #define PM 2
 #define PB 3
 
+/* [GCC 移植] ARMCC 的 __packed 放在 struct 前有效；GCC 下 HAL 把 __packed 定义成
+ * __attribute__((packed))，放在这个位置会被忽略（编译警告但布局不生效）。
+ * 改用 #pragma pack，ARMCC 与 GCC 都生效，结构与原来逐字节一致。 */
+#if defined(__GNUC__)
+#undef __packed
+#define __packed
+#pragma pack(push, 1)
+#endif
+
 typedef __packed struct
 {
     float KpFuzzy;
@@ -269,6 +278,12 @@ typedef __packed struct
     uint32_t DWT_CNT;
     float dt;
 } TD_t;
+
+#if defined(__GNUC__)
+#pragma pack(pop)
+#undef __packed
+#define __packed __attribute__((packed))
+#endif
 
 void TD_Init(TD_t *td, float r, float h0);
 float TD_Calculate(TD_t *td, float input);

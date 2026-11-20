@@ -1,12 +1,264 @@
 /**
   * @file       gimbal_behaviour.c
   * @brief      云台行为模式控制
-  * @note       将遥控器、键鼠、自瞄和初始化状态转换为云台行为模式与角度增量。
+  * @note       将遥控器、自瞄和 roll 状态转换为模式、目标来源、安全姿态与扫描目标。
   */
 #include "gimbal_behaviour.h"
+#include "auto_aim.h"
+#include "target_curve.h"
+#include "bsp_fdcan.h"
+#include "detect_task.h"
+#include "user_lib.h"
+#include "stm32h7xx_hal.h"
+#include "../../Communication/legacy/legacy_bridge.h"
 #include <math.h>
 
+#ifndef SHOOT_RC_MODE_CHANNEL
+#define SHOOT_RC_MODE_CHANNEL 1
+#endif
+
 volatile gimbal_behaviour_e gimbal_behaviour = GIMBAL_ZERO_FORCE;
+#define gimbal_total_mode            (gimbal_control.behaviour_state.total_mode)
+#define gimbal_roll_lifted           (gimbal_control.behaviour_state.roll_lifted)
+#define gimbal_roll_target_lifted    (gimbal_control.behaviour_state.roll_target_lifted)
+#define gimbal_roll_motion_active    (gimbal_control.behaviour_state.roll_motion_active)
+#define gimbal_roll_state_initialized (gimbal_control.behaviour_state.roll_state_initialized)
+#define gimbal_roll_control_allowed  (gimbal_control.behaviour_state.roll_control_allowed)
+#define gimbal_roll_safe_yaw_request (gimbal_control.behaviour_state.roll_safe_yaw_pending)
+#define gimbal_friction_enabled      (gimbal_control.behaviour_state.friction_enabled)
+#define gimbal_strum_enabled         (gimbal_control.behaviour_state.strum_enabled)
+
+static void gimbal_remote_state_update(const gimbal_control_t *control)
+{
+    static bool initialized = false;
+    static uint16_t last_s0 = RC_SW_MID;
+    static uint16_t last_s1 = RC_SW_MID;
+    static uint8_t s0_up_count = 0U;
+    static uint8_t s1_down_count = 0U;
+    static bool s1_up_seen = false;
+    static uint32_t last_s0_up_tick = 0U;
+    static uint32_t last_s1_down_tick = 0U;
+    static uint32_t s1_down_tick = 0U;
+    uint16_t s0;
+    uint16_t s1;
+    uint32_t now;
+
+    if (control == 0 || control->gimbal_rc_ctrl == 0)
+    {
+        return;
+    }
+
+    s0 = control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL];
+    s1 = control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL];
+    now = HAL_GetTick();
+    gimbal_roll_control_allowed = !switch_is_down(s0);
+    if (!gimbal_roll_control_allowed)
+    {
+        gimbal_roll_safe_yaw_request = false;
+    }
+
+    if (!initialized)
+    {
+        initialized = true;
+        last_s0 = s0;
+        last_s1 = s1;
+        s1_up_seen = switch_is_up(s1);
+    }
+
+    if (switch_is_up(s0) && switch_is_mid(last_s0))
+    {
+        if (s0_up_count == 1U && (now - last_s0_up_tick) <= GIMBAL_AUTO_SENTINEL_REPEAT_WINDOW_MS)
+        {
+            gimbal_total_mode = gimbal_roll_lifted ?
+                                 GIMBAL_TOTAL_AUTO_SENTINEL :
+                                 GIMBAL_TOTAL_MOTIONLESS;
+            s0_up_count = 0U;
+        }
+        else
+        {
+            s0_up_count = 1U;
+            last_s0_up_tick = now;
+        }
+    }
+    if (s0_up_count == 1U &&
+        (now - last_s0_up_tick) > GIMBAL_AUTO_SENTINEL_REPEAT_WINDOW_MS)
+    {
+        s0_up_count = 0U;
+    }
+
+    if (switch_is_down(s0))
+    {
+        s0_up_count = 0U;
+        gimbal_total_mode = GIMBAL_TOTAL_MOTIONLESS;
+    }
+    else if (switch_is_mid(s0))
+    {
+        gimbal_total_mode = GIMBAL_TOTAL_FOLLOW;
+    }
+    else if (switch_is_up(s0) && gimbal_total_mode != GIMBAL_TOTAL_AUTO_SENTINEL)
+    {
+        gimbal_total_mode = gimbal_roll_lifted ?
+                             (s0_up_count == 1U ? GIMBAL_TOTAL_FOLLOW : GIMBAL_TOTAL_SPIN) :
+                             GIMBAL_TOTAL_MOTIONLESS;
+    }
+
+    /* [上位机桥] 链路有效时用“上位机专用模式”覆盖总模式，只在上面遥控推导之后生效：
+     *   HOST_STOP      -> MOTIONLESS（底盘 NO_MOVE）
+     *   HOST_TRANSLATE -> FOLLOW（收起态下底盘为 YAW_HOLD：只平移、航向锁定）
+     * 遥控接管（overridden）时立即还原为遥控推导结果。原有模式的行为一行未改。 */
+    {
+        const host_ctrl_t *host = legacy_bridge_host_ctrl();
+        if ((legacy_bridge_host_link_active() != 0u) && (host->overridden == 0u))
+        {
+            gimbal_total_mode = (host->mode == LEGACY_HOST_MODE_TRANSLATE) ?
+                                GIMBAL_TOTAL_FOLLOW : GIMBAL_TOTAL_MOTIONLESS;
+        }
+    }
+
+    if (switch_is_up(s1))
+    {
+        s1_up_seen = true;
+    }
+
+    if (gimbal_roll_control_allowed && s1_up_seen &&
+        switch_is_mid(s1) && switch_is_up(last_s1))
+    {
+        const MITMeasure_t *yaw_measure = &MIT_MOTOR_MEASURE[GIMBAL_YAW_MIT_INDEX];
+        const MITMeasure_t *roll_measure = &MIT_MOTOR_MEASURE[GIMBAL_ROLL_MIT_INDEX];
+        if (!gimbal_roll_motion_active &&
+            !toe_is_error(YAW_GIMBAL_MOTOR_TOE) &&
+            !toe_is_error(ROLL_GIMBAL_MOTOR_TOE) &&
+            yaw_measure->fdb.last_fdb_time != 0U &&
+            roll_measure->fdb.last_fdb_time != 0U &&
+            now - yaw_measure->fdb.last_fdb_time <= GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS &&
+            now - roll_measure->fdb.last_fdb_time <= GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS &&
+            (!gimbal_roll_lifted ||
+             (!gimbal_friction_enabled && !gimbal_strum_enabled)))
+        {
+            gimbal_roll_safe_yaw_request = true;
+            s1_up_seen = false;
+        }
+    }
+
+    if (gimbal_roll_safe_yaw_request)
+    {
+        const MITMeasure_t *yaw_measure = &MIT_MOTOR_MEASURE[GIMBAL_YAW_MIT_INDEX];
+        const MITMeasure_t *roll_measure = &MIT_MOTOR_MEASURE[GIMBAL_ROLL_MIT_INDEX];
+        const float angle_error = rad_format(yaw_measure->fdb.pos - GIMBAL_ROLL_YAW_SAFE_ANGLE_RAD);
+        if (toe_is_error(YAW_GIMBAL_MOTOR_TOE) ||
+            toe_is_error(ROLL_GIMBAL_MOTOR_TOE) ||
+            yaw_measure->fdb.last_fdb_time == 0U ||
+            roll_measure->fdb.last_fdb_time == 0U ||
+            now - yaw_measure->fdb.last_fdb_time > GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS ||
+            now - roll_measure->fdb.last_fdb_time > GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS ||
+            (gimbal_roll_lifted &&
+             (gimbal_friction_enabled || gimbal_strum_enabled)))
+        {
+            gimbal_roll_safe_yaw_request = false;
+        }
+        else if (!gimbal_roll_motion_active &&
+                 fabsf(angle_error) <= GIMBAL_ROLL_YAW_TRIGGER_TOLERANCE_RAD)
+        {
+            gimbal_roll_target_lifted = !gimbal_roll_lifted;
+            gimbal_roll_motion_active = true;
+            gimbal_roll_safe_yaw_request = false;
+        }
+    }
+    if (s1_down_count != 0U &&
+        (now - last_s1_down_tick) > GIMBAL_FRICTION_REPEAT_WINDOW_MS)
+    {
+        s1_down_count = 0U;
+    }
+    if (switch_is_up(s1) || switch_is_down(s0))
+    {
+        s1_down_count = 0U;
+    }
+    if (switch_is_down(s1) && switch_is_mid(last_s1) && !switch_is_down(s0))
+    {
+        s1_down_tick = now;
+        if (s1_down_count == 1U)
+        {
+            gimbal_friction_enabled = !gimbal_friction_enabled;
+            s1_down_count = 0U;
+        }
+        else
+        {
+            s1_down_count = 1U;
+            last_s1_down_tick = now;
+        }
+    }
+    if (switch_is_down(s0))
+    {
+        gimbal_friction_enabled = false;
+    }
+    gimbal_strum_enabled = gimbal_friction_enabled && switch_is_down(s1) &&
+                           (now - s1_down_tick) >= SHOOT_STRUM_LONG_PRESS_MS;
+
+    last_s0 = s0;
+    last_s1 = s1;
+}
+
+gimbal_total_mode_e gimbal_total_mode_get(void)
+{
+    return (gimbal_total_mode_e)gimbal_total_mode;
+}
+
+bool gimbal_roll_is_lifted(void)
+{
+    return gimbal_roll_lifted;
+}
+
+bool gimbal_roll_target_is_lifted(void)
+{
+    return gimbal_roll_target_lifted;
+}
+
+bool gimbal_roll_motion_is_active(void)
+{
+    return gimbal_roll_motion_active;
+}
+
+bool gimbal_roll_control_is_allowed(void)
+{
+    return gimbal_roll_control_allowed;
+}
+
+bool gimbal_roll_safe_yaw_request_is_active(void)
+{
+    return gimbal_roll_safe_yaw_request;
+}
+
+bool gimbal_small_yaw_control_is_allowed(void)
+{
+    const bool roll_motion_hold = gimbal_roll_motion_active;
+
+    return gimbal_roll_control_allowed &&
+           (roll_motion_hold || !gimbal_roll_target_lifted ||
+            !gimbal_roll_lifted ||
+            (gimbal_total_mode != GIMBAL_TOTAL_MOTIONLESS));
+}
+
+void gimbal_roll_motion_complete(void)
+{
+    gimbal_roll_lifted = gimbal_roll_target_lifted;
+    gimbal_roll_motion_active = false;
+}
+
+void gimbal_roll_motion_cancel(void)
+{
+    gimbal_roll_target_lifted = gimbal_roll_lifted;
+    gimbal_roll_motion_active = false;
+}
+
+bool gimbal_friction_is_enabled(void)
+{
+    return gimbal_friction_enabled;
+}
+
+bool gimbal_strum_is_enabled(void)
+{
+    return gimbal_strum_enabled;
+}
 
 /**
   * @brief          对遥控器通道值执行死区处理
@@ -52,6 +304,19 @@ static void gimbal_read_manual_input(float *yaw, float *pitch, gimbal_control_t 
 
     *yaw = yaw_channel * YAW_RC_SEN - (float)mouse_x * YAW_MOUSE_SEN;
     *pitch = pitch_channel * PITCH_RC_SEN + (float)mouse_y * PITCH_MOUSE_SEN;
+
+    /* [上位机桥] 展开态（roll 已抬）且处于 FOLLOW 时，大 yaw 角速度由上位机给：
+     * add_yaw 是“每个控制周期的角度增量”，故 = 角速度 × 控制周期。
+     * 收起态固件本来就把大 yaw 锁在安全角（ENCODE），这里的值不会产生运动。 */
+    {
+        const host_ctrl_t *host = legacy_bridge_host_ctrl();
+        if ((host->motion_enable != 0u) && (host->overridden == 0u) &&
+            gimbal_roll_is_lifted() && (gimbal_total_mode_get() == GIMBAL_TOTAL_FOLLOW))
+        {
+            *yaw = host->yaw_rate_rps * LEGACY_HOST_YAW_SIGN *
+                   (float)GIMBAL_CONTROL_TIME * 0.001f;
+        }
+    }
 }
 
 /**
@@ -90,7 +355,8 @@ void gimbal_behaviour_mode_set(gimbal_control_t *control)
         break;
 
     case GIMBAL_RELATIVE_ANGLE:
-        control->gimbal_yaw_motor.mode = GIMBAL_MOTOR_GYRO;
+        control->gimbal_yaw_motor.mode = gimbal_roll_lifted ?
+                                         GIMBAL_MOTOR_GYRO : GIMBAL_MOTOR_ENCODE;
         control->gimbal_pitch_motor.mode = GIMBAL_MOTOR_ENCODE;
         break;
 
@@ -99,11 +365,31 @@ void gimbal_behaviour_mode_set(gimbal_control_t *control)
         control->gimbal_pitch_motor.mode = GIMBAL_MOTOR_ENCODE;
         break;
 
+    case GIMBAL_AUTO_SENTINEL:
+        control->gimbal_yaw_motor.mode = GIMBAL_MOTOR_GYRO;
+        control->gimbal_pitch_motor.mode = GIMBAL_MOTOR_ENCODE;
+        break;
+
+    case GIMBAL_DEBUG:
+        control->gimbal_yaw_motor.mode = GIMBAL_MOTOR_GYRO;
+        control->gimbal_pitch_motor.mode = GIMBAL_MOTOR_ENCODE;
+        break;
+
     case GIMBAL_MOTIONLESS:
     default:
-        control->gimbal_yaw_motor.mode = GIMBAL_MOTOR_RAW;
-        control->gimbal_pitch_motor.mode = GIMBAL_MOTOR_RAW;
+        control->gimbal_yaw_motor.mode = (gimbal_roll_control_allowed &&
+                                          (gimbal_roll_motion_active ||
+                                           !gimbal_roll_lifted)) ?
+                                         GIMBAL_MOTOR_ENCODE : GIMBAL_MOTOR_RAW;
+        control->gimbal_pitch_motor.mode =
+            gimbal_roll_motion_active ?
+            GIMBAL_MOTOR_ENCODE : GIMBAL_MOTOR_RAW;
         break;
+    }
+    if (gimbal_roll_control_allowed &&
+        (gimbal_roll_safe_yaw_request || gimbal_roll_motion_active))
+    {
+        control->gimbal_yaw_motor.mode = GIMBAL_MOTOR_ENCODE;
     }
 }
 
@@ -141,6 +427,12 @@ void gimbal_behaviour_control_set(float *add_yaw, float *add_pitch, gimbal_contr
     case GIMBAL_SPIN:
         gimbal_spin_control(add_yaw, add_pitch, control);
         break;
+    case GIMBAL_AUTO_SENTINEL:
+        gimbal_spin_control(add_yaw, add_pitch, control);
+        break;
+    case GIMBAL_DEBUG:
+        gimbal_motionless_control(add_yaw, add_pitch, control);
+        break;
     default:
         *add_yaw = 0.0f;
         *add_pitch = 0.0f;
@@ -172,27 +464,174 @@ bool gimbal_cmd_to_shoot_stop(void)
             gimbal_behaviour == GIMBAL_MOTIONLESS);
 }
 
+/* 达妙电机反馈 state 高 4 位是故障码：1 = 已使能，13(0xD) = 通讯丢失（锁存故障）。
+ * 锁存后单发 0xFC 使能无效，必须先发 0xFB 清除错误、再发 0xFC 使能；两帧连续下发，
+ * 与电控 double_yaw_pitch.c 的 Motor_clear_err() + Motor_enable() 做法一致
+ * （实测清错后 state 会先变 0=无故障未使能，所以使能不能以 state==13 为前提）。
+ * 只对进入时 state==13 的电机动作；其他故障码（8..12、14）与健康电机一律不碰。 */
+#define DM_FEEDBACK_STATE_NOT_ENABLED 13U
+
+static const struct
+{
+    uint8_t index;
+    FDCAN_HandleTypeDef *hcan;
+    uint16_t can_id;
+} gimbal_enable_motors[] = {
+    {SHOOT_STRUM_MIT_INDEX, &hfdcan2, DM_STRUM_CAN_ID},
+    {GIMBAL_YAW_MIT_INDEX, &hfdcan1, DM_BIG_YAW_CAN_ID},
+    {GIMBAL_PITCH_MIT_INDEX, &hfdcan2, DM_PIT_CAN_ID},
+    {GIMBAL_ROLL_MIT_INDEX, &hfdcan2, DM_ROLL_CAN_ID},
+};
+
+#define GIMBAL_ENABLE_MOTOR_NUM \
+    ((uint8_t)(sizeof(gimbal_enable_motors) / sizeof(gimbal_enable_motors[0])))
+
+static bool gimbal_motor_feedback_fresh(const MITMeasure_t *m, uint32_t now)
+{
+    return (m->fdb.last_fdb_time != 0U) &&
+           ((uint32_t)(now - m->fdb.last_fdb_time) <= 100U);
+}
+
+/**
+  * @brief          模式切换时检查锁存故障的云台电机：清错 + 使能
+  * @note           仅当反馈新鲜（≤100 ms）且进入时 state==13：先发 0xFB 再发 0xFC，
+  *                 两帧连续下发（清错后电机上报 0，不能拿 state==13 作为使能前提）。
+  *                 200 ms 防抖，避免同一轮反复发送。
+  */
+static void gimbal_motor_enable_check(void)
+{
+    static uint32_t last_check_ms = 0U;
+    const uint32_t now = HAL_GetTick();
+
+    if ((last_check_ms != 0U) && ((uint32_t)(now - last_check_ms) < 200U))
+    {
+        return; /* 200 ms 防抖，避免同一轮反复发送 */
+    }
+    last_check_ms = now;
+
+    for (uint8_t i = 0U; i < GIMBAL_ENABLE_MOTOR_NUM; i++)
+    {
+        const MITMeasure_t *m = &MIT_MOTOR_MEASURE[gimbal_enable_motors[i].index];
+
+        if (gimbal_motor_feedback_fresh(m, now) &&
+            (m->fdb.state == DM_FEEDBACK_STATE_NOT_ENABLED))
+        {
+            Motor_Clear_err(gimbal_enable_motors[i].hcan, gimbal_enable_motors[i].can_id);
+            Motor_ENABLE(gimbal_enable_motors[i].hcan, gimbal_enable_motors[i].can_id);
+        }
+    }
+}
+
 /**
   * @brief          更新云台行为状态机
   * @retval         none
   */
 void gimbal_behavour_set(gimbal_control_t *control)
 {
-    static gimbal_behaviour_e last_gimbal_behaviour = GIMBAL_ZERO_FORCE;
     static unsigned int init_time = 0U;
     static unsigned int init_stop_time = 0U;
-    int mode_switch = 0;
+    static bool yaw_origin_allowed = false;
 
     if (control == 0)
     {
         return;
     }
 
-    if (control->gimbal_rc_ctrl == 0)
+    /* 遥控器离线或拨杆数据无效时，禁止初始化回中及动作输出。 */
+    if (control->gimbal_rc_ctrl == 0 || toe_is_error(DBUS_TOE) ||
+        !(switch_is_up(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL]) ||
+          switch_is_mid(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL]) ||
+          switch_is_down(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL])) ||
+        !(switch_is_up(control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL]) ||
+          switch_is_mid(control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL]) ||
+          switch_is_down(control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL])))
     {
         gimbal_behaviour = GIMBAL_ZERO_FORCE;
-        last_gimbal_behaviour = gimbal_behaviour;
+        gimbal_total_mode = GIMBAL_TOTAL_MOTIONLESS;
+        gimbal_roll_control_allowed = false;
+        gimbal_roll_safe_yaw_request = false;
+        gimbal_friction_enabled = false;
+        gimbal_strum_enabled = false;
+        yaw_origin_allowed = false;
+        init_time = 0U;
+        init_stop_time = 0U;
         return;
+    }
+
+    gimbal_remote_state_update(control);
+
+    /* 模式切换沿：检查并补发丢失的使能帧（仅 state==13，健康电机不碰）。
+     * last_total_mode 初值 0xFF 保证开机首次模式建立时也检查一次。 */
+    {
+        static uint8_t last_total_mode = 0xFFU;
+        if ((uint8_t)gimbal_total_mode != last_total_mode)
+        {
+            last_total_mode = (uint8_t)gimbal_total_mode;
+            gimbal_motor_enable_check();
+        }
+    }
+
+    if (!gimbal_roll_motion_active)
+    {
+        const MITMeasure_t *roll_measure = &MIT_MOTOR_MEASURE[GIMBAL_ROLL_MIT_INDEX];
+        const uint32_t now = HAL_GetTick();
+        const bool feedback_ready =
+            !toe_is_error(ROLL_GIMBAL_MOTOR_TOE) &&
+            roll_measure->fdb.last_fdb_time != 0U &&
+            (now - roll_measure->fdb.last_fdb_time) <= GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS;
+
+        if (feedback_ready)
+        {
+            if (fabsf(roll_measure->fdb.pos - GIMBAL_ROLL_LIFT_ANGLE_RAD) <=
+                GIMBAL_ROLL_ARRIVE_ERROR_RAD)
+            {
+                gimbal_roll_lifted = true;
+                gimbal_roll_target_lifted = true;
+                gimbal_roll_state_initialized = true;
+            }
+            else if (fabsf(roll_measure->fdb.pos - GIMBAL_ROLL_LOWER_ANGLE_RAD) <=
+                     GIMBAL_ROLL_ARRIVE_ERROR_RAD)
+            {
+                gimbal_roll_lifted = false;
+                gimbal_roll_target_lifted = false;
+                gimbal_roll_state_initialized = true;
+            }
+        }
+    }
+
+    {
+        const MITMeasure_t *yaw_measure = &MIT_MOTOR_MEASURE[GIMBAL_YAW_MIT_INDEX];
+        const uint32_t now = HAL_GetTick();
+        const float yaw_error = rad_format(yaw_measure->fdb.pos - GIMBAL_ROLL_YAW_SAFE_ANGLE_RAD);
+        const bool yaw_feedback_ready =
+            !toe_is_error(YAW_GIMBAL_MOTOR_TOE) &&
+            yaw_measure->fdb.last_fdb_time != 0U &&
+            (now - yaw_measure->fdb.last_fdb_time) <= GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS;
+
+        if (!yaw_feedback_ready ||
+            switch_is_down(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL]))
+        {
+            yaw_origin_allowed = false;
+        }
+        else if (fabsf(yaw_error) <= GIMBAL_YAW_ORIGIN_TOLERANCE ||
+                 (gimbal_roll_motion_active && !gimbal_roll_target_lifted))
+        {
+            yaw_origin_allowed = true;
+        }
+
+        /* 安全角只决定首次使能；使能后由编码器闭环持续回位。 */
+        if (!gimbal_roll_lifted && !gimbal_roll_motion_active &&
+            !yaw_origin_allowed && !gimbal_roll_safe_yaw_request)
+        {
+            gimbal_total_mode = GIMBAL_TOTAL_MOTIONLESS;
+            gimbal_behaviour = GIMBAL_ZERO_FORCE;
+            return;
+        }
+    }
+
+    if (gimbal_roll_motion_active && gimbal_behaviour == GIMBAL_ZERO_FORCE)
+    {
+        gimbal_behaviour = GIMBAL_MOTIONLESS;
     }
 
     if (gimbal_behaviour == GIMBAL_CALI &&
@@ -205,7 +644,6 @@ void gimbal_behavour_set(gimbal_control_t *control)
     if (control->gimbal_cali.step == GIMBAL_CALI_START_STEP)
     {
         gimbal_behaviour = GIMBAL_CALI;
-        last_gimbal_behaviour = gimbal_behaviour;
         return;
     }
 
@@ -229,7 +667,6 @@ void gimbal_behavour_set(gimbal_control_t *control)
 
         if (init_time < GIMBAL_INIT_TIME && init_stop_time < GIMBAL_INIT_STOP_TIME)
         {
-            last_gimbal_behaviour = gimbal_behaviour;
             return;
         }
 
@@ -237,45 +674,23 @@ void gimbal_behavour_set(gimbal_control_t *control)
         init_stop_time = 0U;
     }
 
-    mode_switch = control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL];
-
-    if (switch_is_mid(mode_switch))
+    switch (gimbal_total_mode)
     {
-        gimbal_behaviour = GIMBAL_MOTIONLESS;
-    }
-    else if (switch_is_up(mode_switch))
-    {
-        gimbal_behaviour = GIMBAL_SPIN;
-    }
-    else if (switch_is_down(mode_switch))
-    {
+    case GIMBAL_TOTAL_FOLLOW:
         gimbal_behaviour = GIMBAL_RELATIVE_ANGLE;
-    }
-    else
-    {
-        gimbal_behaviour = GIMBAL_ZERO_FORCE;
-    }
-
-    if (switch_is_down(mode_switch) && (control->gimbal_rc_ctrl->key.v & GIMBAL_ZERO_KEYBOARD))
-    {
-        gimbal_behaviour = GIMBAL_MOTIONLESS;
-    }
-    else if (switch_is_down(mode_switch) && (control->gimbal_rc_ctrl->key.v & GIMBAL_SPIN_KEYBOARD))
-    {
+        break;
+    case GIMBAL_TOTAL_SPIN:
         gimbal_behaviour = GIMBAL_SPIN;
-    }
-    else if (switch_is_down(mode_switch) && (control->gimbal_rc_ctrl->key.v & GIMBAL_RELATIVE_KEYBOARD))
-    {
-        gimbal_behaviour = GIMBAL_RELATIVE_ANGLE;
-    }
-
-    if (last_gimbal_behaviour == GIMBAL_ZERO_FORCE &&
-        gimbal_behaviour != GIMBAL_ZERO_FORCE)
-    {
-        gimbal_behaviour = GIMBAL_INIT;
+        break;
+    case GIMBAL_TOTAL_AUTO_SENTINEL:
+        gimbal_behaviour = GIMBAL_AUTO_SENTINEL;
+        break;
+    case GIMBAL_TOTAL_MOTIONLESS:
+    default:
+        gimbal_behaviour = GIMBAL_MOTIONLESS;
+        break;
     }
 
-    last_gimbal_behaviour = gimbal_behaviour;
 }
 
 /**
@@ -406,6 +821,217 @@ void gimbal_spin_control(float *yaw, float *pitch, gimbal_control_t *control)
     }
 
     gimbal_read_manual_input(&manual_yaw, &manual_pitch, control);
-    *yaw = GIMBAL_SPIN_SPEED + manual_yaw;
+    *yaw = manual_yaw;
     *pitch = manual_pitch;
+}
+
+/* 行为目标：切换过渡、目标来源选择和扫描跟踪。 */
+
+/**
+ * @brief 处理跟随航向初始化与 roll 抬升后的 pitch 目标过渡。
+ */
+void gimbal_target_transit(gimbal_control_t *control)
+{
+    if (control == NULL)
+    {
+        return;
+    }
+    gimbal_motor_t *yaw_motor = &control->gimbal_yaw_motor;
+    gimbal_motor_t *pitch_motor = &control->gimbal_pitch_motor;
+    gimbal_target_state_t *target = &control->target;
+    const uint8_t auto_enable = (uint8_t)(gimbal_behaviour == GIMBAL_AUTO_SENTINEL && auto_aim_is_active());
+
+    if ((gimbal_behaviour != GIMBAL_RELATIVE_ANGLE) || (gimbal_roll_is_lifted() == 0u))
+    {
+        target->follow_origin_init = 0u;
+    }
+    else if (target->follow_origin_init == 0u)
+    {
+        const float chassis_yaw = yaw_motor->absolute_angle - yaw_motor->relative_angle_unwrapped;
+        yaw_motor->rc_absolute_angle_set = (target->last_behaviour == GIMBAL_SPIN || target->last_behaviour == GIMBAL_AUTO_SENTINEL || target->last_behaviour == GIMBAL_DEBUG) ? yaw_motor->absolute_angle : chassis_yaw;
+        yaw_motor->auto_absolute_angle_set = yaw_motor->rc_absolute_angle_set;
+        if (target->last_behaviour == GIMBAL_SPIN || target->last_behaviour == GIMBAL_AUTO_SENTINEL || target->last_behaviour == GIMBAL_DEBUG)
+        {
+            gimbal_feedforward_clear(yaw_motor);
+        }
+        target->follow_origin_init = 1u;
+    }
+    target->last_behaviour = gimbal_behaviour;
+
+    if (gimbal_roll_motion_is_active())
+    {
+        target->pitch_lift_mid_pending = (uint8_t)gimbal_roll_target_is_lifted();
+    }
+    else if (!gimbal_roll_is_lifted())
+    {
+        target->pitch_lift_mid_pending = 0U;
+    }
+    if (gimbal_feedback_ready(GIMBAL_AXIS_PITCH) && pitch_motor->mode == GIMBAL_MOTOR_ENCODE)
+    {
+        if (auto_enable && !pitch_motor->auto_control_enable)
+        {
+            pitch_motor->auto_relative_angle_set = pitch_motor->relative_angle;
+            gimbal_feedforward_clear_source(pitch_motor, GIMBAL_CONTROL_SOURCE_AUTO);
+        }
+        if (gimbal_roll_motion_is_active())
+        {
+            pitch_motor->rc_relative_angle_set = PITCH_ROLL_SAFE_CONTROL_ANGLE_RAD;
+            pitch_motor->auto_relative_angle_set = PITCH_ROLL_SAFE_CONTROL_ANGLE_RAD;
+        }
+        else if (target->pitch_lift_mid_pending)
+        {
+            pitch_motor->rc_relative_angle_set = PITCH_LIFT_MID_CONTROL_ANGLE_RAD;
+            pitch_motor->auto_relative_angle_set = PITCH_LIFT_MID_CONTROL_ANGLE_RAD;
+            gimbal_feedforward_clear(pitch_motor);
+            target->pitch_lift_mid_pending = 0U;
+        }
+    }
+}
+
+/** @brief 设置单轴 RAW 目标并清除前馈来源。 */
+void gimbal_motor_raw_target(gimbal_motor_t *motor, float add)
+{
+    if (motor == NULL)
+    {
+        return;
+    }
+    if (motor->axis == GIMBAL_AXIS_YAW || motor->axis == GIMBAL_AXIS_PITCH)
+    {
+        auto_aim_reset_delta_accum();
+    }
+    gimbal_feedforward_clear(motor);
+    motor->rc_control_enable = 0U;
+    motor->auto_control_enable = 0U;
+    motor->raw_cmd = add;
+}
+
+/**
+  * @brief          按轴设置编码角目标并执行对应限幅与目标规划
+  * @retval         none
+  */
+void gimbal_relative_angle_limit(gimbal_motor_t *motor, float add)
+{
+    const uint8_t auto_enable = (uint8_t)(gimbal_behaviour == GIMBAL_AUTO_SENTINEL && auto_aim_is_active());
+    const uint8_t rc_enable = (uint8_t)(!auto_enable || add != 0.0f);
+    float rc_relative_angle_set;
+    float desired_relative_angle;
+    float auto_relative_angle_set;
+    const float control_dt = (float)GIMBAL_CONTROL_TIME * 0.001f;
+
+    if (motor == NULL)
+    {
+        return;
+    }
+
+    if (motor->axis != GIMBAL_AXIS_PITCH)
+    {
+        motor->rc_control_enable = 0U;
+        motor->auto_control_enable = 0U;
+        motor->relative_angle_set = add;
+        motor->rc_relative_angle_set = add;
+        motor->auto_relative_angle_set = add;
+        gimbal_feedforward_clear(motor);
+        return;
+    }
+    motor->rc_control_enable = rc_enable;
+    motor->auto_control_enable = auto_enable;
+
+    if (rc_enable != 0u)
+    {
+        rc_relative_angle_set = motor->rc_relative_angle_set + add;
+    }
+    else
+    {
+        rc_relative_angle_set = motor->relative_angle;
+        gimbal_feedforward_clear_source(motor, GIMBAL_CONTROL_SOURCE_RC);
+    }
+
+    motor->rc_relative_angle_set = fp32_constrain(rc_relative_angle_set, motor->min_relative_angle, motor->max_relative_angle);
+    motor->rc_absolute_angle_set = motor->rc_relative_angle_set;
+
+    if (auto_enable != 0u)
+    {
+        desired_relative_angle = motor->relative_angle + auto_aim_get_pitch_err_rad();
+        desired_relative_angle = fp32_constrain(desired_relative_angle, motor->min_relative_angle, motor->max_relative_angle);
+        auto_relative_angle_set = TargetCurve_PlanAngle(motor->auto_relative_angle_set, desired_relative_angle, &motor->auto_target_vel, GIMBAL_AUTO_AIM_PITCH_KP, GIMBAL_AUTO_AIM_PITCH_MAX_SPEED, GIMBAL_AUTO_AIM_PITCH_MAX_ACCEL, control_dt);
+        motor->auto_relative_angle_set = fp32_constrain(auto_relative_angle_set, motor->min_relative_angle, motor->max_relative_angle);
+    }
+    else
+    {
+        motor->auto_relative_angle_set = motor->rc_relative_angle_set;
+    }
+
+    motor->auto_absolute_angle_set = motor->auto_relative_angle_set;
+    motor->relative_angle_set = motor->rc_relative_angle_set + ((auto_enable != 0u) ? (motor->auto_relative_angle_set - motor->relative_angle) : 0.0f);
+    motor->absolute_angle_set = motor->relative_angle_set;
+    if (rc_enable)
+    {
+        gimbal_feedforward_track_target(motor, motor->rc_relative_angle_set, GIMBAL_CONTROL_SOURCE_RC);
+    }
+    gimbal_feedforward_track_target(motor, motor->auto_relative_angle_set, GIMBAL_CONTROL_SOURCE_AUTO);
+}
+
+/** @brief 在目标层生成正弦扫描或视觉跟踪目标。 */
+void gimbal_scan_target_update(gimbal_control_t *control)
+{
+    if (control == NULL)
+    {
+        return;
+    }
+    gimbal_target_state_t *target = &control->target;
+    gimbal_motor_t *small = &control->small_yaw.motor;
+    const uint8_t auto_enable = (uint8_t)(gimbal_behaviour == GIMBAL_AUTO_SENTINEL && auto_aim_is_active());
+    const uint8_t scan_allowed = (uint8_t)(!gimbal_roll_safe_yaw_request_is_active() && !gimbal_roll_motion_is_active() && gimbal_feedback_ready(GIMBAL_AXIS_PITCH));
+    const uint8_t scan_enable = (uint8_t)(scan_allowed && (gimbal_behaviour == GIMBAL_DEBUG || (gimbal_behaviour == GIMBAL_AUTO_SENTINEL && !auto_enable)));
+    const uint32_t now_ms = HAL_GetTick();
+    uint32_t elapsed_ms;
+    float blend;
+    float small_yaw_sine_value;
+    float pitch_sine_value;
+    gimbal_motor_t *pitch_motor;
+
+    if (!scan_enable)
+    {
+        target->scan_active = 0U;
+        if (scan_allowed && auto_enable)
+        {
+            small->relative_angle_set = fp32_constrain( small->relative_angle + auto_aim_get_yaw_err_rad(), -SMALL_YAW_SCAN_LIMIT_RAD, SMALL_YAW_SCAN_LIMIT_RAD);
+        }
+        return;
+    }
+
+    pitch_motor = &control->gimbal_pitch_motor;
+    if (target->scan_active == 0u)
+    {
+        target->scan_start_tick = now_ms;
+        target->small_yaw_start_rad = small->relative_angle;
+        target->pitch_start_rad = pitch_motor->relative_angle;
+        gimbal_feedforward_clear(pitch_motor);
+        target->scan_active = 1u;
+    }
+
+    elapsed_ms = now_ms - target->scan_start_tick;
+    blend = fp32_constrain((float)elapsed_ms / (float)GIMBAL_DEBUG_SINE_ENTRY_MS, 0.0f, 1.0f);
+    blend = blend * blend * (3.0f - 2.0f * blend);
+    small_yaw_sine_value = sinf(2.0f * GIMBAL_PI * (float)(elapsed_ms % SMALL_YAW_DEBUG_SINE_PERIOD_MS) / (float)SMALL_YAW_DEBUG_SINE_PERIOD_MS);
+    pitch_sine_value = sinf(2.0f * GIMBAL_PI * (float)(elapsed_ms % PITCH_DEBUG_SINE_PERIOD_MS) / (float)PITCH_DEBUG_SINE_PERIOD_MS);
+
+#if (GIMBAL_DEBUG_SMALL_YAW_SINE_ENABLE != 0U)
+    small->relative_angle_set = target->small_yaw_start_rad + blend * (SMALL_YAW_SCAN_LIMIT_RAD * small_yaw_sine_value - target->small_yaw_start_rad);
+#endif
+
+#if (GIMBAL_DEBUG_PITCH_SINE_ENABLE != 0U)
+    {
+        const float pitch_raw_target = PITCH_DEBUG_SINE_LOWER_ANGLE_RAD + 0.5f * (PITCH_DEBUG_SINE_UPPER_ANGLE_RAD - PITCH_DEBUG_SINE_LOWER_ANGLE_RAD) * (1.0f + pitch_sine_value);
+        const float pitch_sine_target = fp32_constrain( PITCH_FEEDBACK_SIGN * pitch_raw_target + PITCH_FEEDBACK_OFFSET_RAD, pitch_motor->min_relative_angle, pitch_motor->max_relative_angle);
+        const float pitch_angle = target->pitch_start_rad + blend * (pitch_sine_target - target->pitch_start_rad);
+
+        pitch_motor->rc_relative_angle_set = pitch_angle;
+        pitch_motor->auto_relative_angle_set = pitch_angle;
+        pitch_motor->relative_angle_set = pitch_angle;
+        pitch_motor->absolute_angle_set = pitch_angle;
+    }
+#else
+    (void)pitch_motor;
+#endif
 }

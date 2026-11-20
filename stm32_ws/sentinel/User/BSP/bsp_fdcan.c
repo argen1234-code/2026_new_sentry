@@ -1,9 +1,30 @@
+/**
+ * @file    bsp_fdcan.c
+ * @brief   CAN 收发、按总线和 ID 分发电机反馈。
+ *
+ * 电机反馈结构体映射（ID 为反馈帧 ID）：
+ * CAN1 大 yaw（MIT，0x52）：MIT_MOTOR_MEASURE[1].fdb。
+ * CAN1 底盘电机（0x205~0x208）：CHASSIS_MOTOR_MEASURE[0]~[3]，按 ID 顺序对应。
+ * CAN2 小 yaw（6020，0x205）：DJI_MOTOR_MEASURE[3]。
+ * CAN2 pitch（MIT，0x53）：MIT_MOTOR_MEASURE[3].fdb。
+ * CAN2 roll（MIT，0x54）：MIT_MOTOR_MEASURE[2].fdb。
+ * CAN2 拨弹（MIT，0x51）：MIT_MOTOR_MEASURE[0].fdb。
+ * CAN3 摩擦轮 1~3（M2006+C610，0x201~0x203）：DJI_MOTOR_MEASURE[0]~[2]。
+ * DJI_MOTOR_MEASURE[4]~[7] 镜像 CAN1 底盘 3508 反馈，按 0x205~0x208 对应。
+ *
+ * MIT 反馈字段：pos 为位置（rad），vel 为角速度（rad/s），tor 为力矩（N·m），
+ * state 为电机状态，t_mos/t_motor 为驱动器/电机温度。
+ * DJI 反馈字段：ecd 为编码器值，speed_rpm 为转速（转/分钟），
+ * given_current 为反馈电流原始值，temperate 为温度。
+ * last_fdb_time 为最近一次反馈接收时间（ms）；MIT 电机位于 fdb 内。
+ */
 #include "bsp_fdcan.h"
 #include "stdint.h"
 #include "robot_param.h"
 #include "detect_task.h"
 #include "pm01_api.h"
 #include "wattmeter_api.h"
+#include "chassis_task.h"
 
 __IO CAN_t can = {0};
 __IO CAN_ErrorStatus can_error_status = CAN_ERROR_NONE;
@@ -18,20 +39,11 @@ uint8_t rx_data3[8] = {0};
 uint16_t rec_id3;
 
 uint8_t MOTOR_Data[8]={0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}; // 电机数据
-
 uint8_t MOTOR_Enable[8]={0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFC};   // 电机使能命令
 uint8_t MOTOR_Save_zero[8]={0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFE}; // 电机保存零点命令
+uint8_t MOTOR_Clear_err[8]={0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFB}; // 电机清除错误命令（通讯丢失等锁存故障）
 uint8_t RS_MOTOR_PRE_MODE[8]={0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFD}; // 灵足电机私有模式
 uint8_t RS_MOTOR_MIT_MODE[8]={0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02, 0xFD}; // 灵足电机mit模式
-// MIT 速度滤波缓冲（抑制近似正弦噪声）
-static float mit_vel_lpf[5] = {0.0f};
-motor_measure_t DJI_MOTOR_MEASURE[8];
-motor_measure_t CHASSIS_MOTOR_MEASURE[4];
-
-/*
-  MIT 电机反馈帧结构体
-*/
-MITMeasure_t MIT_MOTOR_MEASURE[5];   // 单个电机反馈结构体
 /**
 ************************************************************************
 * @brief:      	bsp_can_init(void)
@@ -42,6 +54,7 @@ MITMeasure_t MIT_MOTOR_MEASURE[5];   // 单个电机反馈结构体
 **/
 void bsp_can_init(void)
 {
+	motor_feedback_init();
 	can1_filter_init();
 	can2_filter_init();
 	can3_filter_init();
@@ -143,23 +156,14 @@ void can3_filter_init(void)
 	HAL_FDCAN_ConfigFifoWatermark(&hfdcan3, FDCAN_CFG_RX_FIFO0, 1);
 }
 
-// dji motor data read（宏改为内联函数）
-static inline void get_motor_measure(motor_measure_t *ptr, const uint8_t data[8])
-{
-    ptr->last_ecd = ptr->ecd;
-    ptr->ecd = (uint16_t)((data[0] << 8) | data[1]);
-    ptr->speed_rpm = (int16_t)((data[2] << 8) | data[3]);
-    ptr->given_current = (int16_t)((data[4] << 8) | data[5]);
-    ptr->temperate = data[6];
-}
 static inline int8_t get_mit_motor_index(uint32_t can_id)
 {
     switch(can_id)
     {
-        case DM_STRUM_MASTER_ID: return 0;
-        case DM_YAW_MASTER_ID: return 1;
-        case DM_ROLL_MASTER_ID: return 2;
-        case DM_PIT_MASTER_ID: return 3;
+        case DM_STRUM_MASTER_ID: return SHOOT_STRUM_MIT_INDEX;
+        case DM_BIG_YAW_MASTER_ID: return GIMBAL_YAW_MIT_INDEX;
+        case DM_ROLL_MASTER_ID: return GIMBAL_ROLL_MIT_INDEX;
+        case DM_PIT_MASTER_ID: return GIMBAL_PITCH_MIT_INDEX;
         default: return -1;
     }
 }
@@ -168,9 +172,10 @@ static inline int8_t get_dji_motor_index(uint32_t can_id)
 {
     switch(can_id)
     {
-        case CAN_FRIC1_ID: return 0;
-        case CAN_FRIC2_ID: return 1;
-        case CAN_FRIC3_ID: return 2;
+        case CAN_SMALL_YAW_ID: return GIMBAL_SMALL_YAW_DJI_INDEX;
+        case CAN_FRIC1_ID: return SHOOT_FRIC1_DJI_INDEX;
+        case CAN_FRIC2_ID: return SHOOT_FRIC2_DJI_INDEX;
+        case CAN_FRIC3_ID: return SHOOT_FRIC3_DJI_INDEX;
         default: return -1;
     }
 }
@@ -254,36 +259,6 @@ uint8_t fdcanx_send_data(hcan_t *hfdcan, uint16_t id, uint8_t *data, uint32_t le
 		return 1; // 失败
 	return 0; // 成功	
 }
-/**
- * @brief  MITFdbData: 获取 MIT 电机反馈数据（内联），含速度低通滤波
- * @note   vel 噪声近似正弦，使用一阶低通平滑
- */
-static inline void MITFdbData(MITMeasure_t *MIT_measure, const uint8_t rx_data[8], uint8_t index)
-{
-    if(index >= 5)
-    {
-        index = 0;
-    }
-
-    MIT_measure->fdb.id = (rx_data[0]) & 0x0F;
-    MIT_measure->fdb.state = (rx_data[0]) >> 4;
-    MIT_measure->fdb.p_int = ((rx_data[1] << 8) | rx_data[2]);
-    MIT_measure->fdb.v_int = ((rx_data[3] << 4) | (rx_data[4] >> 4));
-    MIT_measure->fdb.t_int = (((rx_data[4] & 0xF) << 8) | rx_data[5]);
-    MIT_measure->fdb.pos = uint_to_float(MIT_measure->fdb.p_int, P_MIN, P_MAX, 16);
-
-    const float vel_raw = uint_to_float(MIT_measure->fdb.v_int, V_MIN, V_MAX, 12);
-    const float alpha = 1.0f;
-    // 一阶低通滤波，直接操作全局静态变量mit_vel_lpf
-    mit_vel_lpf[index] = mit_vel_lpf[index] + alpha * (vel_raw - mit_vel_lpf[index]);
-    MIT_measure->fdb.vel = mit_vel_lpf[index];
-
-    MIT_measure->fdb.tor = uint_to_float(MIT_measure->fdb.t_int, T_MIN, T_MAX, 12);
-    MIT_measure->fdb.t_mos = (float)(rx_data[6]);
-    MIT_measure->fdb.t_motor = (float)(rx_data[7]);
-}
-
-
 void Motor_ENABLE(FDCAN_HandleTypeDef *hcan, uint16_t id)
 {
 	canx_send_data(hcan, id, MOTOR_Enable, 8);
@@ -292,6 +267,15 @@ void Motor_ENABLE(FDCAN_HandleTypeDef *hcan, uint16_t id)
 void Motor_save_zero(FDCAN_HandleTypeDef *hcan, uint16_t id)
 {
 	canx_send_data(hcan, id, MOTOR_Save_zero, 8);
+}
+
+/**
+  * @brief          清除达妙电机锁存故障（如通讯丢失 0xD）
+  * @note           故障锁存后单发使能无效，需先清错再使能。
+  */
+void Motor_Clear_err(FDCAN_HandleTypeDef *hcan, uint16_t id)
+{
+	canx_send_data(hcan, id, MOTOR_Clear_err, 8);
 }
 void Motor_MIT_MODE(FDCAN_HandleTypeDef *hcan, uint16_t id)
 {
@@ -309,8 +293,6 @@ void Motor_MIT_MODE(FDCAN_HandleTypeDef *hcan, uint16_t id)
 * @details:    	接收数据
 ************************************************************************
 **/
-uint8_t can1_cnt = 0;
-uint8_t can2_cnt = 0;
 uint32_t rx1free_level;
 uint8_t fdcan1_receive(hcan_t *hfdcan, uint16_t *rec_id, uint8_t *buf)
 {	
@@ -330,41 +312,32 @@ uint8_t fdcan1_receive(hcan_t *hfdcan, uint16_t *rec_id, uint8_t *buf)
 
 		switch (pRxHeader.Identifier)
 		{
-			case DM_YAW_MASTER_ID:
-			case DM_STRUM_MASTER_ID:
-			case DM_ROLL_MASTER_ID:
+			case DM_BIG_YAW_MASTER_ID:
 			{
 				int8_t motor_index = get_mit_motor_index(pRxHeader.Identifier);
-				if(motor_index < 0 || motor_index >= 5)
+				if(motor_index < 0 || len != 8U)
 				{
 					return len;
 				}
 
-				can1_cnt = (uint8_t)motor_index;
-				MITFdbData(&MIT_MOTOR_MEASURE[can1_cnt], buf, can1_cnt);
-				MIT_MOTOR_MEASURE[can1_cnt].fdb.last_fdb_time = fdb_time;
-				if (pRxHeader.Identifier == DM_YAW_MASTER_ID)
-				{
-					detect_hook(YAW_GIMBAL_MOTOR_TOE);
-				}
-				else if (pRxHeader.Identifier == DM_ROLL_MASTER_ID)
-				{
-					detect_hook(ROLL_GIMBAL_MOTOR_TOE);
-				}
-				else
-				{
-					detect_hook(PLUCK_MOTOR_TOE);
-				}
+				motor_feedback_update_mit((uint8_t)motor_index, buf, fdb_time);
+				detect_hook(YAW_GIMBAL_MOTOR_TOE);
 				break;
 			}
-			case 0x205:
-			case 0x206:
-			case 0x207:
-			case 0x208:
+			case CAN_M1_3508_ID:
+			case CAN_M2_3508_ID:
+			case CAN_M3_3508_ID:
+			case CAN_M4_3508_ID:
 			{
-				uint8_t motor_index = (uint8_t)(pRxHeader.Identifier - 0x205U);
-				get_motor_measure(&CHASSIS_MOTOR_MEASURE[motor_index], buf);
-				CHASSIS_MOTOR_MEASURE[motor_index].last_fdb_time = fdb_time;
+				uint8_t motor_index = (uint8_t)(pRxHeader.Identifier - CAN_M1_3508_ID);
+				if (len != 8U)
+				{
+					break;
+				}
+				motor_feedback_update_dji(&CHASSIS_MOTOR_MEASURE[motor_index], buf, fdb_time);
+				/* DJI_MOTOR_MEASURE[4..7] 镜像保存底盘四个 3508 的反馈，便于统一观测。 */
+				motor_feedback_update_dji(&DJI_MOTOR_MEASURE[CHASSIS_DJI_MIRROR_BASE_INDEX + motor_index],
+				                          buf, fdb_time);
 				detect_hook((uint8_t)(CHASSIS_MOTOR1_TOE + motor_index));
 				break;
 			}
@@ -414,37 +387,38 @@ uint8_t fdcan2_receive(hcan_t *hfdcan, uint16_t *rec_id, uint8_t *buf)
 
 		switch (pRxHeader.Identifier)
 		{
+			case DM_STRUM_MASTER_ID:
+			case DM_ROLL_MASTER_ID:
 			case DM_PIT_MASTER_ID:
 			{
-				//get motor id
 				int8_t motor_index = get_mit_motor_index(pRxHeader.Identifier);
-				if(motor_index < 0 || motor_index >= 5)
+				if(motor_index < 0 || len != 8U)
 				{
 					return len;
 				}
 
-				can1_cnt = (uint8_t)motor_index;
-				MITFdbData(&MIT_MOTOR_MEASURE[can1_cnt], buf, can1_cnt);
-				MIT_MOTOR_MEASURE[can1_cnt].fdb.last_fdb_time = fdb_time;
-				detect_hook(PITCH_GIMBAL_MOTOR_TOE);
+				motor_feedback_update_mit((uint8_t)motor_index, buf, fdb_time);
+				if (pRxHeader.Identifier == DM_PIT_MASTER_ID)
+				{
+					detect_hook(PITCH_GIMBAL_MOTOR_TOE);
+				}
+				else if (pRxHeader.Identifier == DM_ROLL_MASTER_ID)
+				{
+					detect_hook(ROLL_GIMBAL_MOTOR_TOE);
+				}
+				else
+				{
+					detect_hook(PLUCK_MOTOR_TOE);
+				}
 				break;
 			}
-			case CAN_FRIC1_ID:
-			case CAN_FRIC2_ID:
-			case CAN_FRIC3_ID:
+			case CAN_SMALL_YAW_ID:
 			{
-				//get motor id
-				int8_t motor_index = get_dji_motor_index(pRxHeader.Identifier);
-				if(motor_index < 0 || motor_index >= 8)
+				if (len == 8U)
 				{
-					return len;
+					motor_feedback_update_dji(&DJI_MOTOR_MEASURE[GIMBAL_SMALL_YAW_DJI_INDEX],
+					                          buf, fdb_time);
 				}
-
-				can2_cnt = (uint8_t)motor_index;
-				get_motor_measure(&DJI_MOTOR_MEASURE[can2_cnt], buf);
-
-				DJI_MOTOR_MEASURE[can2_cnt].last_fdb_time = fdb_time;
-				detect_hook((uint8_t)(FRIC1_MOTOR_TOE + motor_index));
 				break;
 			}
 			default:
@@ -464,11 +438,23 @@ uint8_t fdcan3_receive(hcan_t *hfdcan, uint16_t *rec_id, uint8_t *buf)
 
 	if(HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &pRxHeader, buf) == HAL_OK)
 	{
-		*rec_id = (uint16_t)(pRxHeader.Identifier >> 8);
+		*rec_id = (uint16_t)pRxHeader.Identifier;
 
 		len = fdcan_dlc_to_len(pRxHeader.DataLength);
 		if(len > 8) {
 			len = 8;
+		}
+
+		if (pRxHeader.Identifier == CAN_FRIC1_ID ||
+			pRxHeader.Identifier == CAN_FRIC2_ID ||
+			pRxHeader.Identifier == CAN_FRIC3_ID)
+		{
+			int8_t motor_index = get_dji_motor_index(pRxHeader.Identifier);
+			if (motor_index >= 0 && len == 8U)
+			{
+				motor_feedback_update_dji(&DJI_MOTOR_MEASURE[motor_index], buf, HAL_GetTick());
+				detect_hook((uint8_t)(FRIC1_MOTOR_TOE + motor_index));
+			}
 		}
 
 		return len;
@@ -479,6 +465,7 @@ uint8_t fdcan3_receive(hcan_t *hfdcan, uint16_t *rec_id, uint8_t *buf)
 void fdcan1_rx_callback(void)
 {
 	len1 = fdcan1_receive(&hfdcan1, &rec_id1, rx_data1);  // 获取实际数据长度
+	chassis_odometer_can_rx(rec_id1, rx_data1, len1);
 
 }
 void fdcan2_rx_callback(void)
@@ -566,10 +553,6 @@ void CAN_cmd_CHAS_3508(int16_t motor1, int16_t motor2, int16_t motor3, int16_t m
 	canx_send_data(&hfdcan1, 0x200U, data, 8U);
 }
 
-void CAN_cmd_CHAS_6020(int16_t motor5, int16_t motor6, int16_t motor7, int16_t motor8)
-{
-	CAN_cmd_CHASSIS_ALL(motor5, motor6, motor7, motor8);
-}
 
 void CAN_cmd_CHASSIS_ALL(int16_t motor205, int16_t motor206, int16_t motor207, int16_t motor208)
 {
@@ -587,47 +570,21 @@ void CAN_cmd_CHASSIS_ALL(int16_t motor205, int16_t motor206, int16_t motor207, i
 	canx_send_data(&hfdcan1, CAN_CHASSIS_ALL_ID, data, 8U);
 }
 
-motor_measure_t *get_chassis_motor_measure_point(uint8_t i)
-{
-	return &CHASSIS_MOTOR_MEASURE[i & 0x03U];
-}
- 
  uint32_t g_can_fail_len = 0xFFFF; 
  uint8_t canx_send_data(FDCAN_HandleTypeDef *hcan, uint16_t id, uint8_t *data, uint32_t len)
 {
 	g_can_fail_len = len;
-	FDCAN_TxHeaderTypeDef TxHeader;
+	FDCAN_TxHeaderTypeDef TxHeader = {0};
+
+	if (hcan == NULL || data == NULL || len > 8U)
+	{
+		return 1U;
+	}
 	
 	TxHeader.Identifier = id;                 // CAN ID
   TxHeader.IdType =  FDCAN_STANDARD_ID ;        
   TxHeader.TxFrameType = FDCAN_DATA_FRAME;  
-  if(len<=8)	
-	{
-			TxHeader.DataLength = fdcan_len_to_dlc(len);
-	}
-	else  if(len==12)	
-	{
-	   TxHeader.DataLength =FDCAN_DLC_BYTES_12;
-	}
-	else  if(len==16)	
-	{
-	  TxHeader.DataLength =FDCAN_DLC_BYTES_16;
-	
-	}
-  else  if(len==20)
-	{
-		TxHeader.DataLength =FDCAN_DLC_BYTES_20;
-	}		
-	else  if(len==24)	
-	{
-	 TxHeader.DataLength =FDCAN_DLC_BYTES_24;	
-	}else  if(len==48)
-	{
-	 TxHeader.DataLength =FDCAN_DLC_BYTES_48;
-	}else  if(len==64)
-   {
-		 TxHeader.DataLength =FDCAN_DLC_BYTES_64;
-	 }									
+	TxHeader.DataLength = fdcan_len_to_dlc(len);
 	TxHeader.ErrorStateIndicator =  FDCAN_ESI_ACTIVE;
   TxHeader.BitRateSwitch = FDCAN_BRS_OFF;//比特率切换关闭，不适用于经典CAN
   TxHeader.FDFormat =  FDCAN_CLASSIC_CAN;            // CANFD
@@ -637,11 +594,9 @@ motor_measure_t *get_chassis_motor_measure_point(uint8_t i)
    // 发送CAN指令
   if(HAL_FDCAN_AddMessageToTxFifoQ(hcan, &TxHeader, data) != HAL_OK)
   {
-       // 发送失败处理
-//       Error_Handler();      
+       return 1;
   }
-//	 HAL_FDCAN_AddMessageToTxFifoQ(hcan, &TxHeader, data);
-	 return 0;
+  return 0;
 
 }
  float uint_to_float(int x_int, float x_min, float x_max, int bits){

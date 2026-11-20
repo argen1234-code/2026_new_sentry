@@ -36,7 +36,6 @@ def generate_launch_description():
         "config", "reality", "nav2_params.yaml")
 
     return LaunchDescription([
-        DeclareLaunchArgument("chassis_model", default_value="test_chassis"),
         DeclareLaunchArgument(
             "enable_motion", default_value="false",
             description="必须显式 true 才允许 /cmd_vel 驱动底盘"),
@@ -45,7 +44,6 @@ def generate_launch_description():
                 include("sentry_description", "description.launch.py", {
                     "use_sim_time": "false",
                     "use_rviz": "false",
-                    "chassis_model": LaunchConfiguration("chassis_model"),
                 }),
             ],
             scoped=True,

@@ -89,12 +89,6 @@ def generate_launch_description():
         DeclareLaunchArgument("use_sim_time", default_value="false"),
         DeclareLaunchArgument("autostart", default_value="true"),
         DeclareLaunchArgument(
-            "chassis_model",
-            default_value="test_chassis",
-            choices=["sentry_2026", "mecanum", "sentry", "test_chassis"],
-            description="Static chassis model: official 2026, mecanum training car, earlier steering sentry, or test chassis CAD export",
-        ),
-        DeclareLaunchArgument(
             "chassis_transport",
             default_value="usb",
             choices=["usb", "udp"],
@@ -161,7 +155,6 @@ def generate_launch_description():
                 include("sentry_description", "description.launch.py", {
                     "use_sim_time": use_sim_time,
                     "use_rviz": "false",
-                    "chassis_model": LaunchConfiguration("chassis_model"),
                 }),
             ],
             scoped=True,

@@ -47,6 +47,15 @@ typedef enum
 
 #if (FLASH_LOG_ENABLE != 0U)
 
+/* [GCC 移植] ARMCC 的 __packed 放在 struct 前有效；GCC 下 HAL 把 __packed 定义成
+ * __attribute__((packed))，放在这个位置会被忽略（编译警告但布局不生效）。
+ * 改用 #pragma pack，ARMCC 与 GCC 都生效，结构与原来逐字节一致。 */
+#if defined(__GNUC__)
+#undef __packed
+#define __packed
+#pragma pack(push, 1)
+#endif
+
 typedef __packed struct
 {
     uint32_t magic;                  // 记录有效标识
@@ -59,6 +68,13 @@ typedef __packed struct
     uint16_t crc;                    // 记录校验值
     char text[FLASH_LOG_TEXT_LEN];   // 简短文本
 } flash_log_record_t;
+
+#if defined(__GNUC__)
+#pragma pack(pop)
+#undef __packed
+#define __packed __attribute__((packed))
+#endif
+
 
 typedef struct
 {

@@ -103,12 +103,6 @@ def generate_launch_description():
                 default_value="false",
                 description="Allow /cmd_vel to drive the chassis over USB (safety gate)",
             ),
-            DeclareLaunchArgument(
-                "chassis_model",
-                default_value="test_chassis",
-                choices=["sentry_2026", "mecanum", "sentry", "test_chassis"],
-                description="Static chassis model: official 2026, mecanum training car, earlier steering sentry, or test chassis CAD export",
-            ),
             include("sentry_hardware", "lidar.launch.py", {"frame_id": "front_mid360"}),
             include("usb_bridge", "usb_bridge.launch.py", {
                 "enable_motion": LaunchConfiguration("enable_motion"),
@@ -118,7 +112,6 @@ def generate_launch_description():
                 "description.launch.py",
                 {
                     "use_sim_time": use_sim_time,
-                    "chassis_model": LaunchConfiguration("chassis_model"),
                 },
             ),
             mapping,
