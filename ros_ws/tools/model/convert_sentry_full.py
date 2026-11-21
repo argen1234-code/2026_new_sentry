@@ -57,6 +57,10 @@ OTHER_RENAME = {
 #   front_mid360 = (0.060280, -0.114280, 0.203960), roll +0.383972 rad (22 deg)
 OLD_LIDAR_XYZ = np.array([0.060280, -0.114280, 0.203960])
 OLD_LIDAR_ROLL = 0.383972
+# 实车标定（2026-11-20）：天花板平面与 IMU 重力一致，雷达真实 roll=23.46°（CAD 为 22.0°）。
+# 生成后的 URDF 中 joint_ref_lidar rpy = (0.44123569, -1.55588798, -1.60252723)，
+# 重新生成时需在 FK 后叠加对应的 1.69° 修正（base 系下，当前云台 yaw 时测得）。
+
 
 
 def rpy_to_matrix(rpy):

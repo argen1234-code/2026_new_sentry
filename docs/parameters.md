@@ -12,8 +12,9 @@
 
 | 参数 | 当前值 | 说明 |
 |---|---|---|
-| `max_vx` / `max_vy` / `max_wz` | `0.9` / `0.6` / `1.3` | 与底盘有效速度一致；超限直接钳位。**三处必须同值**：本表、`velocity_smoother`、`usb_bridge.launch.py` |
-| `frame_yaw` | `-2.356194490192345`（−135°） | 轮系相对 `base_footprint` 的平移偏角；**换底盘或改轮系安装后必须重测**。历史文档里的 −45° 已作废，见 [`pitfalls.md`](pitfalls.md) #1 |
+| `max_vx` / `max_vy` / `max_wz` | `1.2` / `1.2` / `1.3` | 超限直接钳位（`usb_bridge.launch.py` 同值）；上游 `velocity_smoother` 另有 `[1.2, 0.60, 0.8]` 的限幅 |
+| `frame_yaw` | `-2.356194490192345`（−135°） | **仅 HOLD(模式 3)**：驻守时固件内部按相对角旋转，主机只补轮系安装角。历史 −45° 见 [`pitfalls.md`](pitfalls.md) #1 |
+| `cruise_frame_yaw` | `1.5707963267948966`（+90°） | **仅 CRUISE(模式 4)**：`yaw = cruise_frame_yaw + 关节角`（fake 变换已转过一次云台角）。2026-11-21 回放标定，见 [`pitfalls.md`](pitfalls.md) #41 |
 | `sign_wz` | `1.0` | 自转符号；固件已单独处理 wz 取负，这里不要再翻 |
 | `publish_rate` | `50.0` Hz | 稳态重发，避免上游 `/cmd_vel` 抖动导致底盘断续 |
 | `command_timeout` | `0.5` s | 超过即发零速 |
@@ -191,7 +192,7 @@ RViz 里该显示项为空是正常现象，不影响 GICP 与 Nav2。
 | 地面在 `base_footprint` 的高度 | 隐含 0 | **+0.078 m** | `lidar_z` 抬高后点云整体上移，`base_footprint` 与真实地面的差变了 | 同上 §4.1 |
 | `pointcloud_to_laserscan` 高度带 | `0.08 / 1.0` | **`0.16 / 0.50`** | 上一行推出下沿；上沿按 Humble 收紧到 0.50，与代价地图同值 | §2 |
 | 自遮挡 / 盲区 `blind` | `0.5`（未验证） | **`0.5` 有效** | 自返回环半径小于 0.5 m，`blind` 能挡住 | [`chassis_calibration.md`](chassis_calibration.md) §2 |
-| 轮系平移偏角 `frame_yaw` | 无 | **−135°** | 轮系相对车体 `base_footprint` 的安装偏角；`wz` 的符号由固件单独取负。早期文档写 −45°，实车跑通值为 −135°（见 pitfalls #1） | §1.1、[`chassis_speed_reference.md`](chassis_speed_reference.md) |
+| 轮系平移偏角 `frame_yaw` | 无 | **−135°（HOLD）** | 仅 HOLD 用；CRUISE 用 `cruise_frame_yaw=+90°` 且公式为 `+关节角`（2026-11-21，见 pitfalls #41）。早期文档 −45° 已作废（pitfalls #1） | §1.1、[`chassis_speed_reference.md`](chassis_speed_reference.md) |
 | 地面相对 `vehicleZ` | — | **`-0.12`** | 与 `lidar_z` 无关，两者同步平移 | §2 |
 | `localTerrainMapRadius` | `4.0` | **`6.0`** | 4 m 处有一圈幻影障碍；地面误报 0.43% → 0.09% | §2 |
 | 膨胀带 | `0.35 / 5.0` | **`1.04 / 3.0`** | 见 §4.3 | §4.3 |

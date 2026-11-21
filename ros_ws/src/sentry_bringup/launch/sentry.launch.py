@@ -105,6 +105,26 @@ def generate_launch_description():
             description="Allow /cmd_vel to drive the chassis over USB (safety gate)",
         ),
         DeclareLaunchArgument(
+            "auto_lift_roll",
+            default_value="false",
+            description="起栈时若 roll 未抬起，自动发送一次抬起请求（只在未抬起时发）",
+        ),
+        DeclareLaunchArgument(
+            "auto_nav_ready",
+            default_value="false",
+            description="起栈自动就绪：抬 roll → 大 yaw 摆到 +90° → 切模式 4（导航前全自动）",
+        ),
+        DeclareLaunchArgument(
+            "dry_run",
+            default_value="false",
+            description="干跑：底盘平移量不下发（云台照常），用于不动车录包验证控制量",
+        ),
+        DeclareLaunchArgument(
+            "gimbal_spin_rate",
+            default_value="0.375",
+            description="CRUISE/HOLD 下大 yaw 绕世界 yaw 的慢扫角速度，rad/s（物理逆时针为正；0.375=21.5°/s）",
+        ),
+        DeclareLaunchArgument(
             "enable_decision",
             default_value="true",
             description="Start sentry_decision auto-navigation. Set false for manual / replay tuning",
@@ -155,6 +175,8 @@ def generate_launch_description():
                 include("sentry_description", "description.launch.py", {
                     "use_sim_time": use_sim_time,
                     "use_rviz": "false",
+                    # 实车关节角度来自 usb_bridge（/joint_states）
+                    "use_joint_state_publisher": "false",
                 }),
             ],
             scoped=True,
@@ -162,12 +184,21 @@ def generate_launch_description():
         include("sentry_hardware", "lidar.launch.py", {"frame_id": "front_mid360"}),
         include("usb_bridge", "usb_bridge.launch.py", {
             "enable_motion": LaunchConfiguration("enable_motion"),
+            "auto_lift_roll": LaunchConfiguration("auto_lift_roll"),
+            "auto_nav_ready": LaunchConfiguration("auto_nav_ready"),
+            "dry_run": LaunchConfiguration("dry_run"),
+            "gimbal_spin_rate": LaunchConfiguration("gimbal_spin_rate"),
         }, condition=LaunchConfigurationEquals("chassis_transport", "usb")),
         # 定位安全监督（对齐东北大学 TDT 的"失败可检测、输出有界"）：
         # localization/gicp 处于 OBS_WEAK/DEGRADED 超过 2 s 就取消导航目标并停车。
         Node(package="sentry_safety", executable="localization_supervisor",
              name="localization_supervisor", output="screen",
              parameters=[{"hold_s": 2.0, "enabled": True}]),
+        # 遥控接管守卫：遥控上电立即停掉整套导航栈，之后不自动恢复（安全策略）
+        Node(package="sentry_safety", executable="rc_takeover_guard",
+             name="rc_takeover_guard", output="screen",
+             parameters=[{"stop_script": os.path.expanduser(
+                 "~/2026_new_sentry/ros_ws/tools/kill_nav_stack.sh")}]),
         Node(package="rclcpp_components", executable="component_container_isolated",
              name="nav2_container", output="screen",
              parameters=[configured_params, {"autostart": autostart}]),

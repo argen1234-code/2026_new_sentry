@@ -124,12 +124,16 @@ USB 桥节点 `sentry_hardware/usb_bridge` 负责帧收发、校验、时间戳�
 [vy_fw] = [ sin(a)   cos(a) ] [vy_ros]
 ```
 
-`a` 即参数 `frame_yaw`，实车取 **-π/4**。`wz` 与平面旋转无关，单独用
-`sign_wz` 校正（默认 1.0，与固件 `HOST_CHASSIS_WZ_SIGN` 配合后正确）。
+`a` 的取值按模式区分（2026-11-21 起）：
+- **CRUISE(模式 4)**：`a = cruise_frame_yaw(+90°) + 关节角`。`fake_vel_transform` 已按
+  gimbal 世界 yaw 转过一次，这里再 `+关节角`；bridge 的关节角已改为物理逆时针角。
+- **HOLD(模式 3)**：`a = frame_yaw(−135°)`，仅补轮系安装角。
+`wz` 与平面旋转无关，单独用 `sign_wz` 校正（默认 1.0，与固件 `HOST_CHASSIS_WZ_SIGN` 配合后正确）。
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
-| `frame_yaw` | **-0.785398** | 轮系相对 `base_footprint` 的偏航，xy 速度旋转量 |
+| `cruise_frame_yaw` | **1.570796**（+90°） | CRUISE 固定安装角，公式 `yaw = 该值 + 关节角` |
+| `frame_yaw` | **-2.356194**（−135°） | HOLD 专用的轮系安装偏角 |
 | `sign_wz` | 1.0 | 自转方向 |
 
 调法（不用重启，下一个 20 ms 周期生效）：

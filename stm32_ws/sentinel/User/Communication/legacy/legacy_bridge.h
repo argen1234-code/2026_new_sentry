@@ -44,6 +44,7 @@ typedef struct
     float vy_mps;           /**< 底盘平移 y（车体系） */
     float yaw_rate_rps;     /**< 展开态：大 yaw 角速度 */
     uint32_t last_cmd_ms;   /**< 最近一次有效命令的时间戳 */
+    uint8_t roll_toggle;    /**< gimbal_status bit0：roll 抬起/收起请求电平（上升沿触发） */
 } host_ctrl_t;
 
 /** @brief 初始化 */

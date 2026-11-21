@@ -22,6 +22,9 @@
 
 #include "example_interfaces/msg/float32.hpp"
 #include "geometry_msgs/msg/twist.hpp"
+#include "message_filters/subscriber.h"
+#include "message_filters/sync_policies/approximate_time.h"
+#include "message_filters/synchronizer.h"
 #include "nav_msgs/msg/odometry.hpp"
 #include "nav_msgs/msg/path.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -37,17 +40,27 @@ public:
 private:
   void odometryCallback(const nav_msgs::msg::Odometry::ConstSharedPtr & msg);
   void localPlanCallback(const nav_msgs::msg::Path::ConstSharedPtr & msg);
+  // 与母工程一致：odom 与 local_plan 时间同步后更新本体 yaw（导航中 ψ 不能冻结）
+  void syncCallback(
+    const nav_msgs::msg::Odometry::ConstSharedPtr & odom,
+    const nav_msgs::msg::Path::ConstSharedPtr & local_plan);
   void cmdVelCallback(const geometry_msgs::msg::Twist::SharedPtr msg);
   void cmdSpinCallback(example_interfaces::msg::Float32::SharedPtr msg);
   void publishTransform();
   void publishCmdVel();
+  // 更新本体角 ψ，并记录 robot_base_frame 的 z 轴是否朝上（决定 fake 旋转符号）。
+  void updateBaseOrientation(const nav_msgs::msg::Odometry::ConstSharedPtr & msg);
   geometry_msgs::msg::Twist transformVelocity(
     const geometry_msgs::msg::Twist::SharedPtr & twist, float yaw_diff);
 
   rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_sub_;
   rclcpp::Subscription<example_interfaces::msg::Float32>::SharedPtr cmd_spin_sub_;
-  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
-  rclcpp::Subscription<nav_msgs::msg::Path>::SharedPtr local_plan_sub_;
+
+  message_filters::Subscriber<nav_msgs::msg::Odometry> odom_sub_filter_;
+  message_filters::Subscriber<nav_msgs::msg::Path> local_plan_sub_filter_;
+  using SyncPolicy =
+    message_filters::sync_policies::ApproximateTime<nav_msgs::msg::Odometry, nav_msgs::msg::Path>;
+  std::unique_ptr<message_filters::Synchronizer<SyncPolicy>> sync_;
 
   rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_chassis_pub_;
 
@@ -65,6 +78,8 @@ private:
   std::string output_cmd_vel_topic_;
   float spin_speed_;
   bool use_gimbal_ = true;
+  // robot_base_frame（gimbal_yaw）的局部 z 轴是否朝上。本车 CAD 链为 (0,0,-1)。
+  bool base_z_up_ = true;
 
   std::mutex cmd_vel_mutex_;
   geometry_msgs::msg::Twist::SharedPtr latest_cmd_vel_;

@@ -19,6 +19,7 @@ setup(
     entry_points={
         'console_scripts': [
             'localization_supervisor = sentry_safety.localization_supervisor:main',
+            'rc_takeover_guard = sentry_safety.rc_takeover_guard:main',
         ],
     },
 )

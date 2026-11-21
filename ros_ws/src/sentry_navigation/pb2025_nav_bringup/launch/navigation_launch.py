@@ -168,6 +168,7 @@ def generate_launch_description():
         respawn_delay=2.0,
         arguments=["--ros-args", "--log-level", log_level],
         parameters=[configured_params],
+        remappings=[("registered_scan", "registered_scan_filtered")],
         condition=IfCondition(start_terrain),
     )
 
@@ -179,6 +180,18 @@ def generate_launch_description():
         respawn=use_respawn,
         respawn_delay=2.0,
         arguments=["--ros-args", "--log-level", log_level],
+        parameters=[configured_params],
+        remappings=[("registered_scan", "registered_scan_filtered")],
+        condition=IfCondition(start_terrain),
+    )
+
+    start_self_echo_filter_cmd = Node(
+        package="self_echo_filter",
+        executable="self_echo_filter",
+        name="self_echo_filter",
+        output="screen",
+        respawn=use_respawn,
+        respawn_delay=2.0,
         parameters=[configured_params],
         condition=IfCondition(start_terrain),
     )
@@ -439,6 +452,7 @@ def generate_launch_description():
     ld.add_action(declare_start_tf_helpers_cmd)
     ld.add_action(declare_use_wheel_fusion_cmd)
     # Add the actions to launch all of the navigation nodes
+    ld.add_action(start_self_echo_filter_cmd)
     ld.add_action(start_terrain_analysis_cmd)
     ld.add_action(start_terrain_analysis_ext_cmd)
     ld.add_action(start_wheel_fusion_cmd)

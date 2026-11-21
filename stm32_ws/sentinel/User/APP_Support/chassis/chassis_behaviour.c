@@ -73,6 +73,39 @@ void chassis_behaviour_mode_set(chassis_move_t *chassis_move_mode)
 		chassis_behaviour_mode = CHASSIS_NO_MOVE;
 	}
 
+	/* [主机导航模式] 底盘只平移：FOLLOW 语义下强制 YAW_HOLD（IMU 闭环锁航向），
+	 * 大 yaw 由主机角速度独立驱动。只在 roll 已抬起时生效。 */
+	{
+		const host_ctrl_t *host = legacy_bridge_host_ctrl();
+		if ((legacy_bridge_host_link_active() != 0u) &&
+		    (legacy_bridge_rc_override_active() == 0u) &&
+		    (host->mode == LEGACY_HOST_MODE_CRUISE) &&
+		    gimbal_roll_is_lifted() &&
+		    /* 与既有保护一致：安全角对齐/roll 动作期间底盘必须 NO_MOVE */
+		    (gimbal_roll_safe_yaw_request_is_active() == false) &&
+		    (gimbal_roll_motion_is_active() == false))
+		{
+			chassis_behaviour_mode = CHASSIS_YAW_HOLD;
+		}
+	}
+
+	/* [主机导航模式] 驻守：AUTO_SENTINEL + 小陀螺。
+	 * 底盘走固件的 CHASSIS_SPIN（正弦变速小陀螺），小 yaw 由 AUTO_SENTINEL 的
+	 * 内置扫描（±30°）负责；主机仍可给平移。只在主机链路有效且未被遥控接管时生效，
+	 * 遥控进 AUTO_SENTINEL 时仍保持原 NO_MOVE 语义。 */
+	{
+		const host_ctrl_t *host = legacy_bridge_host_ctrl();
+		if ((legacy_bridge_host_link_active() != 0u) &&
+		    (legacy_bridge_rc_override_active() == 0u) &&
+		    (host->mode == LEGACY_HOST_MODE_HOLD) &&
+		    gimbal_roll_is_lifted() &&
+		    (gimbal_roll_safe_yaw_request_is_active() == false) &&
+		    (gimbal_roll_motion_is_active() == false))
+		{
+			chassis_behaviour_mode = CHASSIS_SPIN;
+		}
+	}
+
 
 	// 根据行为模式选择底盘控制模式。
 	if (chassis_behaviour_mode == CHASSIS_NO_MOVE)	//闈欐妯″紡

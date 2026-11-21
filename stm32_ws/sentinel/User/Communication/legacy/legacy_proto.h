@@ -42,6 +42,7 @@ extern "C" {
 #define LEGACY_HOST_HELLO_LEN             8u
 #define LEGACY_MCU_STATE_LEN              40u
 #define LEGACY_MCU_HEARTBEAT_LEN          8u
+#define LEGACY_WHEEL_STATE_LEN            58u
 #define LEGACY_GIMBAL_STATE_LEN           20u
 #define LEGACY_ROLL_DEBUG_LEN             32u
 
@@ -49,6 +50,9 @@ extern "C" {
 #define LEGACY_CMD_VALID                  0x0001u
 #define LEGACY_CMD_MOTION_ENABLE          0x0002u
 #define LEGACY_CMD_HOST_ONLY              0x0004u  /* 主：该帧为上位机自主控制（无遥控） */
+
+/* UnifiedCmd.gimbal_status 位定义 */
+#define LEGACY_GIMBAL_CMD_ROLL_TOGGLE     0x0002u  /* bit1：切换 roll 抬起/收起（上升沿触发；bit0 留给视觉 target_valid） */
 
 /* 0x81 status 位定义（在旧语义基础上扩展） */
 #define LEGACY_STATE_HOST_ONLINE          0x0001u
@@ -58,6 +62,7 @@ extern "C" {
 #define LEGACY_STATE_RC_PRESENT           0x0004u  /* 真实遥控在位（SBUS 帧新鲜），与主机代填区分 */
 #define LEGACY_STATE_RC_OVERRIDE          0x0020u
 #define LEGACY_STATE_STOWED               0x0040u  /* roll 未抬起（收起态） */
+#define LEGACY_STATE_TAKEOVER_PENDING     0x0080u  /* 遥控已接管但正在等主机动作完成到位 */
 
 /* 0x86 flags 位定义 */
 #define LEGACY_GIMBAL_FLAG_ENCODER_OK     0x01u
@@ -70,8 +75,19 @@ extern "C" {
  *   HOST_TRANSLATE -> GIMBAL_TOTAL_FOLLOW（收起态下底盘即 YAW_HOLD：只平移、航向锁定）
  * 未知编号一律按 HOST_STOP 处理（安全优先）。
  */
-#define LEGACY_HOST_MODE_STOP             0
-#define LEGACY_HOST_MODE_TRANSLATE        1
+/* 统一模式表：与遥控器共用同一组总模式（0..4），未知编号一律按 STOP 处理
+ *   0 STOP    停
+ *   1 FOLLOW  云台跟随（底盘随云台转或收起态锁航向）
+ *   2 SPIN    小陀螺
+ *   3 HOLD    驻守：AUTO_SENTINEL + 底盘小陀螺 + 小 yaw 扫描（需 roll 抬起）
+ *   4 CRUISE  巡航：底盘只平移（锁航向）+ 大 yaw 由主机驱动（需 roll 抬起）
+ */
+#define LEGACY_HOST_MODE_STOP             0   /* -> GIMBAL_TOTAL_MOTIONLESS */
+#define LEGACY_HOST_MODE_FOLLOW           1   /* -> GIMBAL_TOTAL_FOLLOW */
+#define LEGACY_HOST_MODE_TRANSLATE        LEGACY_HOST_MODE_FOLLOW  /* 兼容旧名 */
+#define LEGACY_HOST_MODE_SPIN             2   /* -> GIMBAL_TOTAL_SPIN（需 roll 已抬起） */
+#define LEGACY_HOST_MODE_HOLD             3   /* 驻守：AUTO_SENTINEL（小 yaw 扫描）+ 底盘 CHASSIS_SPIN */
+#define LEGACY_HOST_MODE_CRUISE           4   /* 巡航：底盘 YAW_HOLD 只平移，大 yaw 由主机角速度驱动 */
 
 /* 协议版本（与 ROS 侧 PROTOCOL_VERSION 一致） */
 #define LEGACY_PROTOCOL_VERSION           1u

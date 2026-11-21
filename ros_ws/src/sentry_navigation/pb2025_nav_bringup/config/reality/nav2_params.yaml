@@ -157,10 +157,11 @@ terrain_analysis_ext:
 fake_vel_transform:
   ros__parameters:
     use_sim_time: False
-    # 当前麦轮训练车没有独立云台 yaw，gimbal_yaw 固定在 base_link。
-    # false: gimbal_yaw -> gimbal_yaw_fake 恒等，Nav2 速度原样下发。
-    # 换正式云台底盘后改为 true。
-    use_gimbal: False
+    # 正式云台底盘：雷达在大 yaw 上，gimbal_yaw 随云台转。
+    # true: gimbal_yaw -> gimbal_yaw_fake 按本体绝对 yaw 反向，虚拟帧固定在世界，
+    #       Nav2 平移朝虚拟帧走、不顺着大 yaw；云台转动只体现在速度换算里。
+    # 与母工程（北极熊 real 配置）一致。
+    use_gimbal: True
     odom_topic: "odometry"
     robot_base_frame: "gimbal_yaw"
     fake_robot_base_frame: "gimbal_yaw_fake"
@@ -275,8 +276,11 @@ slam_toolbox:
     # 扇形。开启后 slam_toolbox 会把每帧扫描配准到已有地图，边界更连续。
     use_scan_matching: false
     use_scan_barycenter: true
-    minimum_travel_distance: 0.1
-    minimum_travel_heading: 0.1
+    # 静止冷启动死锁（2026-11-20 实测）：这两个阈值 >0 时，机器人不动就不处理扫描；
+    # 而建图模式下 map 为空 → 代价地图报 malformed → 规划失败 → 车永远不动。
+    # 置 0 后第一帧扫描即可建图；跑通后可再调回 0.05~0.1 以省 CPU。
+    minimum_travel_distance: 0.0
+    minimum_travel_heading: 0.0
     scan_buffer_size: 10
     scan_buffer_maximum_scan_distance: 10.0
     link_match_minimum_response_fine: 0.1
@@ -452,7 +456,7 @@ local_costmap:
       width: 5
       height: 5
       resolution: 0.05
-      robot_radius: 0.26 # 实测车体半径26cm（车边缘到圆心）
+      footprint: "[[-0.273, -0.273], [0.273, -0.273], [0.273, 0.273], [-0.273, 0.273]]"  # 2026-11-20 从正式模型网格实测（含 2cm 余量）
       #footprint: "[[0.325, 0.325], [0.325, -0.325], [-0.325, -0.325], [-0.325, 0.325]]"  # 正方形机器人，边长65cm
       plugins: ["static_layer", "intensity_voxel_layer", "inflation_layer"]
       # plugins: ["intensity_voxel_layer", "inflation_layer"]
@@ -464,7 +468,7 @@ local_costmap:
         publish_voxel_map: false
         combination_method: 1
         use_footprint_filter: true
-        footprint_padding: 0.09  # 0.26 (robot_radius) + 0.09 = 0.35，等价原 clearingDis
+        footprint_padding: 0.02  # footprint 已含 2cm 余量，不再额外加 0.09
         mark_threshold: 0
         origin_z: 0.0
         unknown_threshold: 5
@@ -507,7 +511,7 @@ global_costmap:
       rolling_window: true   # 建图模式下使用滚动窗口
       width: 30              # 扩大到 30m x 30m，覆盖更大范围
       height: 30
-      robot_radius: 0.26  # 实测车体半径26cm（车边缘到圆心）
+      footprint: "[[-0.273, -0.273], [0.273, -0.273], [0.273, 0.273], [-0.273, 0.273]]"  # 2026-11-20 从正式模型网格实测（含 2cm 余量）
       #footprint: "[[0.325, 0.325], [0.325, -0.325], [-0.325, -0.325], [-0.325, 0.325]]"  # 正方形机器人，边长65cm
       resolution: 0.05
       track_unknown_space: true
@@ -521,7 +525,7 @@ global_costmap:
         publish_voxel_map: false
         combination_method: 1
         use_footprint_filter: true
-        footprint_padding: 0.09  # 0.26 (robot_radius) + 0.09 = 0.35，等价原 clearingDis
+        footprint_padding: 0.02  # footprint 已含 2cm 余量，不再额外加 0.09
         mark_threshold: 0
         origin_z: 0.0
         unknown_threshold: 5

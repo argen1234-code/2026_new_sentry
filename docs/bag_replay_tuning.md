@@ -214,3 +214,21 @@ python3 sweep.py --scenario scenario_b.json --variants G0,G1,G2,G3,G4,G5,G6 \
   `/tf_static`，否则会报 `IndexError`（`analyze_gap.py` / `analyze_corner.py` 已改）。
 - **保真度**：四个变体的 `cmd_accel_p95` 都是 8.3 m/s²（实车口径 2.5），说明回放链路
   指令流比实车毛躁；四组相同，不影响相对排序，但绝对值不要外推。
+
+## 五、指令级回放（`/cmd_vel` → `/unified_cmd`）
+
+> 工具：[`ros_ws/tools/nav_replay_check.py`](../ros_ws/tools/nav_replay_check.py)，2026-11-21 加入。
+> 用途：不碰实车，验证**速度换算链**（`fake_vel_transform` + `cmd_vel_to_unified`）
+> 是否把控制器意图正确映射成下位机指令。
+
+做法：
+1. 从录包拟合底盘实测响应 `v_world ≈ R(mu)·k·v_chassis`（`/unified_cmd` 与
+   `odom→base_footprint` 位移回归；样本取 `|v|>0.3`、mode=4）；
+2. 回放同一段输入（`/cmd_vel_nav2_result`、`/odometry`、`/joint_states`、
+   `/usb_bridge/state`、`/gimbal/state`）跑**真实节点**；
+3. 用拟合的 `R(mu)·k` 预测新 `/unified_cmd` 的世界速度方向，与控制器意图
+   （`v_F` 经 fake 帧世界 yaw 旋转）比较。
+
+判据：方向误差中位 **<10°**、p90 <20°，且不随关节角漂移。
+`nav_fix2_1730` 上：旧换算中位 148°、斜率 −1.5°/° → 修正后 **8.5°/15.4°**。
+工具还会离线扫描 `sign` 与 `cruise_frame_yaw`，本轮扫出的最优值是 `+89°`（代码取 +90°）。

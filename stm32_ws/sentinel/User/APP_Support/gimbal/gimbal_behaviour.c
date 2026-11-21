@@ -28,6 +28,96 @@ volatile gimbal_behaviour_e gimbal_behaviour = GIMBAL_ZERO_FORCE;
 #define gimbal_friction_enabled      (gimbal_control.behaviour_state.friction_enabled)
 #define gimbal_strum_enabled         (gimbal_control.behaviour_state.strum_enabled)
 
+/* ========================= 遥控接管保护 =========================
+ * 与行为分派解耦的纯策略：只回答"遥控接管是否要等主机动作完成"。
+ * 进入条件：遥控在场 + 主机 roll 动作正在执行；
+ * 退出条件：动作完成 / 超时（零力 2 s、普通 3 s）/ 遥控再次离线。
+ * pending 期间由调用方负责：底盘停、跳过拨杆推导、动作继续跑。
+ */
+#define GIMBAL_TAKEOVER_SETTLE_MS            3000U
+#define GIMBAL_TAKEOVER_SETTLE_ZERO_FORCE_MS 2000U
+
+typedef struct
+{
+    bool pending;
+    bool forced;      /* 本次接管已超时强制；动作结束前不再重新武装 */
+    uint32_t since_ms;
+} gimbal_takeover_t;
+
+static gimbal_takeover_t g_gimbal_takeover = {false, false, 0U};
+
+bool gimbal_takeover_pending_is_active(void)
+{
+    return g_gimbal_takeover.pending;
+}
+
+static bool gimbal_takeover_update(bool rc_present, bool zero_force,
+                                   bool motion_active, uint32_t now)
+{
+    gimbal_takeover_t *t = &g_gimbal_takeover;
+
+    if (!rc_present || !motion_active)
+    {
+        t->pending = false;
+        t->forced = false;
+        return false;
+    }
+
+    if (!t->pending && !t->forced)
+    {
+        t->pending = true;
+        t->since_ms = now;
+    }
+
+    if (t->pending)
+    {
+        const uint32_t limit = zero_force ? GIMBAL_TAKEOVER_SETTLE_ZERO_FORCE_MS
+                                          : GIMBAL_TAKEOVER_SETTLE_MS;
+        if ((uint32_t)(now - t->since_ms) >= limit)
+        {
+            t->pending = false;
+            t->forced = true;
+        }
+    }
+
+    return t->pending;
+}
+
+/**
+  * @brief          roll 安全角对齐完成后触发抬起/收起（遥控与主机共用）
+  * @note           只处理 gimbal_roll_safe_yaw_request，不依赖遥控拨杆。
+  */
+static void gimbal_roll_safe_yaw_process(void)
+{
+    if (gimbal_roll_safe_yaw_request == false)
+    {
+        return;
+    }
+
+    const MITMeasure_t *yaw_measure = &MIT_MOTOR_MEASURE[GIMBAL_YAW_MIT_INDEX];
+    const MITMeasure_t *roll_measure = &MIT_MOTOR_MEASURE[GIMBAL_ROLL_MIT_INDEX];
+    const uint32_t now = HAL_GetTick();
+    const float angle_error = rad_format(yaw_measure->fdb.pos - GIMBAL_ROLL_YAW_SAFE_ANGLE_RAD);
+    if (toe_is_error(YAW_GIMBAL_MOTOR_TOE) ||
+        toe_is_error(ROLL_GIMBAL_MOTOR_TOE) ||
+        yaw_measure->fdb.last_fdb_time == 0U ||
+        roll_measure->fdb.last_fdb_time == 0U ||
+        now - yaw_measure->fdb.last_fdb_time > GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS ||
+        now - roll_measure->fdb.last_fdb_time > GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS ||
+        (gimbal_roll_lifted &&
+         (gimbal_friction_enabled || gimbal_strum_enabled)))
+    {
+        gimbal_roll_safe_yaw_request = false;
+    }
+    else if (!gimbal_roll_motion_active &&
+             fabsf(angle_error) <= GIMBAL_ROLL_YAW_TRIGGER_TOLERANCE_RAD)
+    {
+        gimbal_roll_target_lifted = !gimbal_roll_lifted;
+        gimbal_roll_motion_active = true;
+        gimbal_roll_safe_yaw_request = false;
+    }
+}
+
 static void gimbal_remote_state_update(const gimbal_control_t *control)
 {
     static bool initialized = false;
@@ -140,30 +230,6 @@ static void gimbal_remote_state_update(const gimbal_control_t *control)
         }
     }
 
-    if (gimbal_roll_safe_yaw_request)
-    {
-        const MITMeasure_t *yaw_measure = &MIT_MOTOR_MEASURE[GIMBAL_YAW_MIT_INDEX];
-        const MITMeasure_t *roll_measure = &MIT_MOTOR_MEASURE[GIMBAL_ROLL_MIT_INDEX];
-        const float angle_error = rad_format(yaw_measure->fdb.pos - GIMBAL_ROLL_YAW_SAFE_ANGLE_RAD);
-        if (toe_is_error(YAW_GIMBAL_MOTOR_TOE) ||
-            toe_is_error(ROLL_GIMBAL_MOTOR_TOE) ||
-            yaw_measure->fdb.last_fdb_time == 0U ||
-            roll_measure->fdb.last_fdb_time == 0U ||
-            now - yaw_measure->fdb.last_fdb_time > GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS ||
-            now - roll_measure->fdb.last_fdb_time > GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS ||
-            (gimbal_roll_lifted &&
-             (gimbal_friction_enabled || gimbal_strum_enabled)))
-        {
-            gimbal_roll_safe_yaw_request = false;
-        }
-        else if (!gimbal_roll_motion_active &&
-                 fabsf(angle_error) <= GIMBAL_ROLL_YAW_TRIGGER_TOLERANCE_RAD)
-        {
-            gimbal_roll_target_lifted = !gimbal_roll_lifted;
-            gimbal_roll_motion_active = true;
-            gimbal_roll_safe_yaw_request = false;
-        }
-    }
     if (s1_down_count != 0U &&
         (now - last_s1_down_tick) > GIMBAL_FRICTION_REPEAT_WINDOW_MS)
     {
@@ -305,13 +371,18 @@ static void gimbal_read_manual_input(float *yaw, float *pitch, gimbal_control_t 
     *yaw = yaw_channel * YAW_RC_SEN - (float)mouse_x * YAW_MOUSE_SEN;
     *pitch = pitch_channel * PITCH_RC_SEN + (float)mouse_y * PITCH_MOUSE_SEN;
 
-    /* [上位机桥] 展开态（roll 已抬）且处于 FOLLOW 时，大 yaw 角速度由上位机给：
+    /* [上位机桥] 展开态（roll 已抬）且处于 FOLLOW / AUTO_SENTINEL 时，大 yaw 角速度由上位机给：
      * add_yaw 是“每个控制周期的角度增量”，故 = 角速度 × 控制周期。
+     * 两种主机模式都要让大 yaw 绕世界 yaw 恒速慢扫（对齐北极熊）：
+     *   4 CRUISE -> FOLLOW（底盘只平移）     3 HOLD -> AUTO_SENTINEL（底盘小陀螺 + 小 yaw 扫描）
      * 收起态固件本来就把大 yaw 锁在安全角（ENCODE），这里的值不会产生运动。 */
     {
         const host_ctrl_t *host = legacy_bridge_host_ctrl();
+        const uint8_t total_mode = gimbal_total_mode_get();
         if ((host->motion_enable != 0u) && (host->overridden == 0u) &&
-            gimbal_roll_is_lifted() && (gimbal_total_mode_get() == GIMBAL_TOTAL_FOLLOW))
+            gimbal_roll_is_lifted() &&
+            ((total_mode == GIMBAL_TOTAL_FOLLOW) ||
+             (total_mode == GIMBAL_TOTAL_AUTO_SENTINEL)))
         {
             *yaw = host->yaw_rate_rps * LEGACY_HOST_YAW_SIGN *
                    (float)GIMBAL_CONTROL_TIME * 0.001f;
@@ -531,20 +602,101 @@ void gimbal_behavour_set(gimbal_control_t *control)
     static unsigned int init_time = 0U;
     static unsigned int init_stop_time = 0U;
     static bool yaw_origin_allowed = false;
+    uint8_t host_mode_active = 0u;
+    bool takeover_pending;
 
     if (control == 0)
     {
         return;
     }
 
-    /* 遥控器离线或拨杆数据无效时，禁止初始化回中及动作输出。 */
-    if (control->gimbal_rc_ctrl == 0 || toe_is_error(DBUS_TOE) ||
-        !(switch_is_up(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL]) ||
-          switch_is_mid(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL]) ||
-          switch_is_down(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL])) ||
-        !(switch_is_up(control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL]) ||
-          switch_is_mid(control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL]) ||
-          switch_is_down(control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL])))
+    /* 遥控接管保护：遥控在场且主机 roll 动作未完成时，先让动作跑完（有上限）。 */
+    takeover_pending = gimbal_takeover_update(
+        (legacy_bridge_rc_override_active() != 0u),
+        ((legacy_bridge_rc_override_active() != 0u) &&
+         (control->gimbal_rc_ctrl != 0) &&
+         switch_is_down(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL])),
+        gimbal_roll_motion_active,
+        HAL_GetTick());
+
+    if (takeover_pending)
+    {
+        /* 接管等待：底盘立即停，云台动作继续；拨杆与主机模式都暂不生效。 */
+        gimbal_total_mode = GIMBAL_TOTAL_MOTIONLESS;
+        gimbal_roll_control_allowed = true;
+        host_mode_active = 2u;
+    }
+    /* 主机的两条判据分开：
+     *   host_hold——上位机链路在线即可（保持云台/roll 位置）；
+     *   遥控接管——SBUS 帧新鲜（legacy_bridge 的 rc_override，含 1 s 退避），此期间主机一律让位。
+     * 不能只看 toe_is_error(DBUS_TOE)：遥控关机后 UART5 DMA 仍可能被噪声触发，误判为在线。 */
+    else if ((legacy_bridge_host_link_active() != 0u) &&
+             (legacy_bridge_rc_override_active() == 0u))
+    {
+        const host_ctrl_t *host = legacy_bridge_host_ctrl();
+
+        host_mode_active = 1u;
+        switch (host->mode)
+        {
+        case LEGACY_HOST_MODE_FOLLOW:
+            gimbal_total_mode = GIMBAL_TOTAL_FOLLOW;
+            break;
+        case LEGACY_HOST_MODE_SPIN:
+            gimbal_total_mode = gimbal_roll_lifted ?
+                                GIMBAL_TOTAL_SPIN : GIMBAL_TOTAL_MOTIONLESS;
+            break;
+        case LEGACY_HOST_MODE_HOLD:
+            gimbal_total_mode = gimbal_roll_lifted ?
+                                GIMBAL_TOTAL_AUTO_SENTINEL : GIMBAL_TOTAL_MOTIONLESS;
+            break;
+        case LEGACY_HOST_MODE_CRUISE:
+            /* 导航专用：底盘只平移，大 yaw 走主机角速度；必须 roll 已抬起 */
+            gimbal_total_mode = gimbal_roll_lifted ?
+                                GIMBAL_TOTAL_FOLLOW : GIMBAL_TOTAL_MOTIONLESS;
+            break;
+        case LEGACY_HOST_MODE_STOP:
+        default:
+            gimbal_total_mode = GIMBAL_TOTAL_MOTIONLESS;
+            break;
+        }
+        gimbal_roll_control_allowed = true;
+        gimbal_friction_enabled = false;
+        gimbal_strum_enabled = false;
+
+        /* 主机 roll 抬起/收起：与遥控 s1 上->中 触发等价（上升沿）。 */
+        {
+            static uint8_t last_roll_toggle = 0u;
+
+            if ((host->roll_toggle != 0u) && (last_roll_toggle == 0u))
+            {
+                const MITMeasure_t *yaw_measure = &MIT_MOTOR_MEASURE[GIMBAL_YAW_MIT_INDEX];
+                const MITMeasure_t *roll_measure = &MIT_MOTOR_MEASURE[GIMBAL_ROLL_MIT_INDEX];
+                const uint32_t now = HAL_GetTick();
+
+                if (!gimbal_roll_motion_active &&
+                    !toe_is_error(YAW_GIMBAL_MOTOR_TOE) &&
+                    !toe_is_error(ROLL_GIMBAL_MOTOR_TOE) &&
+                    yaw_measure->fdb.last_fdb_time != 0U &&
+                    roll_measure->fdb.last_fdb_time != 0U &&
+                    now - yaw_measure->fdb.last_fdb_time <= GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS &&
+                    now - roll_measure->fdb.last_fdb_time <= GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS &&
+                    (!gimbal_roll_lifted ||
+                     (!gimbal_friction_enabled && !gimbal_strum_enabled)))
+                {
+                    gimbal_roll_safe_yaw_request = true;
+                }
+            }
+            last_roll_toggle = host->roll_toggle;
+        }
+        /* 不 return：继续走下方共用的 roll 状态机、模式映射与使能检查。 */
+    }
+    else if (control->gimbal_rc_ctrl == 0 || toe_is_error(DBUS_TOE) ||
+             !(switch_is_up(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL]) ||
+               switch_is_mid(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL]) ||
+               switch_is_down(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL])) ||
+             !(switch_is_up(control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL]) ||
+               switch_is_mid(control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL]) ||
+               switch_is_down(control->gimbal_rc_ctrl->rc.s[SHOOT_RC_MODE_CHANNEL])))
     {
         gimbal_behaviour = GIMBAL_ZERO_FORCE;
         gimbal_total_mode = GIMBAL_TOTAL_MOTIONLESS;
@@ -558,18 +710,19 @@ void gimbal_behavour_set(gimbal_control_t *control)
         return;
     }
 
-    gimbal_remote_state_update(control);
-
-    /* 模式切换沿：检查并补发丢失的使能帧（仅 state==13，健康电机不碰）。
-     * last_total_mode 初值 0xFF 保证开机首次模式建立时也检查一次。 */
+    if (host_mode_active == 0u)
     {
-        static uint8_t last_total_mode = 0xFFU;
-        if ((uint8_t)gimbal_total_mode != last_total_mode)
-        {
-            last_total_mode = (uint8_t)gimbal_total_mode;
-            gimbal_motor_enable_check();
-        }
+        gimbal_remote_state_update(control);
     }
+
+    gimbal_roll_safe_yaw_process();
+
+
+    /* 检查并补发丢失的使能帧（仅 state==13，健康电机不碰；函数内 200 ms 防抖）。
+     * 2026-11-21：原来只在“模式切换沿”调用一次。实测抬 roll 失败时大 yaw/roll 两个
+     * 达妙电机都停在 state=13（未使能），yaw 挪不到安全角 → 抬起判据永远不成立；
+     * 而模式自开机起一直是 FOLLOW、没有新的沿，就再也救不回来。改为每周期调用。 */
+    gimbal_motor_enable_check();
 
     if (!gimbal_roll_motion_active)
     {
@@ -609,7 +762,8 @@ void gimbal_behavour_set(gimbal_control_t *control)
             (now - yaw_measure->fdb.last_fdb_time) <= GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS;
 
         if (!yaw_feedback_ready ||
-            switch_is_down(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL]))
+            ((host_mode_active == 0u) &&
+             switch_is_down(control->gimbal_rc_ctrl->rc.s[GIMBAL_MODE_CHANNEL])))
         {
             yaw_origin_allowed = false;
         }

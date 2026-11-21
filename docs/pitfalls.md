@@ -645,3 +645,63 @@
 - **验证方式**：`openocd -c "init; halt; dump_image ...; resume"` 导出 flash，
   与 ELF 导出逐字节一致（0 差异），且有效长度 0x1d820。
 - **日期**：2026-11-20
+
+## 40. 残留 `slam_toolbox` 让 `/map` 出现两条交替流（表现为"建图漂移"）
+
+- **现象**：`move_1700` 里 `/map` 每 0.5 s 在两组尺寸间交替（旧图 253×187 与新图
+  114×178→339×353 各自独立增长），`global_costmap` 的 StaticLayer 反复 Resize，
+  RViz 里地图像在漂/重影。
+- **根因**：上一轮停栈遗留的 `slam_toolbox` 装在 `/opt/ros/humble/lib/` 下，
+  **不在 `$WS/install/`**，停栈脚本没杀到；下一轮起栈后两个实例同时往 `/map` 发图。
+  包内证据：t=0 第一帧就是 253×187，而本包内的 slam_toolbox 才刚启动。
+- **修正**：`kill_nav_stack.sh` / `stop_nav_safe.sh` 补 `[s]lam_toolbox`、
+  `[p]ointcloud_to_laserscan`、`[l]ifecycle_manager` 三个进程名兜底，残留检查同步覆盖。
+- **涉及文件**：`ros_ws/tools/kill_nav_stack.sh`、`ros_ws/tools/stop_nav_safe.sh`
+- **验证方式**：起栈后 `ros2 topic info /map -v` 只有 1 个 publisher；
+  `nav_fix2_1730`、`nav_fix3_1747`、`map_1802` 的 `/map` 均为单流。
+- **日期**：2026-11-21
+
+## 41. 导航走弧线/镜像：`gimbal_yaw` 帧倒置 + 云台角被算两次
+
+- **现象**：模式 4 给目标点后车朝目标的反方向/镜像方向走（两轮实测 −102°、−104°，
+  目标方位约 +16°/−11°），路径点数只增不减，最终撞墙或报"起点在障碍里"。
+- **根因（两层）**：
+  1. CAD 链 `base_footprint→base_link rpy(90,0,90)` + `base_link→gimbal_big_yaw
+     rpy(90,0,0)+关节`，使 `gimbal_yaw` 的 z 轴 = (0,0,−1)（倒置）。`fake_vel_transform`
+     按"z 朝上"发布 `Rz(−ψ)`，虚拟帧实际以约 2× 慢扫角速度旋转，控制器把目标 y 镜像
+     （目标 +27° 被当成 −27°）。
+  2. bridge 的 `gimbal_yaw_sign` 改为 −1 后 `/joint_states` 的关节角 = 物理逆时针角，
+     而 `cmd_vel_to_unified` 仍是 `frame_yaw − 关节角`，与 fake 变换叠加后净旋转 ≈ −2·关节角。
+- **修正**：
+  - URDF `gimbal_yaw_fixed_joint` 加 `rpy="π 0 0"` 把 `gimbal_yaw` 摆正；
+  - `fake_vel_transform` 增加 `base_z_up_` 自动判向（正立帧用母工程原符号，倒置帧自动取反）；
+  - `cmd_vel_to_unified` 的 CRUISE 换算改为 `yaw = cruise_frame_yaw(+90°) + 关节角`
+    （HOLD 仍用 `frame_yaw=−135°`）。
+- **涉及文件**：`ros_ws/src/sentry_description/urdf/sentry_2026_full.urdf`、
+  `ros_ws/src/sentry_navigation/fake_vel_transform/`、
+  `ros_ws/src/sentry_hardware/usb_bridge/usb_bridge/cmd_vel_to_unified.py`
+- **验证方式**：TF 链复合虚拟帧速率 34°/s → 0.88°/s；离线回放
+  `ros_ws/tools/nav_replay_check.py` 方向误差中位 148° → 8.5°；实车 `nav_fix3_1747`
+  四目标全部到达（停稳距 0.085–0.118 m、路程/直线 1.01）。
+- **日期**：2026-11-21
+
+## 42. 分析脚本混用纳秒/秒时间戳，误判"底盘完全没动"
+
+- **现象**：脚本输出让我判断 `nav_fix2_1730` 里底盘完全没有平移，实际车平移 1.02 m 后撞墙。
+- **根因**：脚本中 `/goal_pose` 的时间戳用纳秒整数，`odom→base_footprint` 存的是秒；
+  `min(..., key=lambda v: abs(v[0] - (tg+dt)))` 两者差 9 个数量级，永远返回列表第一帧。
+- **修正**：所有时间统一成秒再比较；判读位姿前先打印首末样本自检。
+- **验证方式**：同一包 `odom→base_footprint` 首末 (−0.027,0.039) → (−0.292,−0.999)，
+  与 `/odometry` 位移一致。
+- **日期**：2026-11-21
+
+## 43. 建图 2D 地图与先验 PCD 存在 0.2–0.4 m 局部偏差（观察项）
+
+- **现象**：`map_1802` 建图后，2D 地图的墙与同趟 PCD 的墙平行但局部错开 0.2–0.4 m；
+  地图占用格到最近 PCD 点中位约 65 cm，互相关无稳定平移解。
+- **根因（推断）**：`use_scan_matching=false`，地图由 `obstacle_scan` 按 LIO 位姿直接栅格化，
+  0.375 rad/s 慢扫下单帧转 1.9°，墙被抹厚/偏移；PCD 由 point_lio 用 IMU 逐点去畸变，更锐。
+- **处置**：先验图模式下留意静态代价地图与实墙是否偏移；若明显，可关慢扫重扫，
+  或评估打开 `use_scan_matching` 后重测。
+- **涉及文件**：`pb2025_nav_bringup/config/reality/nav2_params.yaml`（slam_toolbox 段）、建图产物
+- **日期**：2026-11-21

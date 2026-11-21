@@ -16,6 +16,10 @@
 #include "pid.h"
 #include "gravity_comp.h"
 
+#ifndef GIMBAL_UNWRAP_MAX_DELTA
+#define GIMBAL_UNWRAP_MAX_DELTA 0.5f   /* 单周期连续角增量上限，超过按坏帧剔除 */
+#endif
+
 typedef enum
 {
     GIMBAL_MOTOR_RAW = 0,
@@ -64,6 +68,7 @@ typedef struct
     float relative_angle_unwrapped;  // 大 yaw 连续累计相对角度，单位 rad
     float relative_angle_feedback_last; // 大 yaw 上一帧包角反馈，单位 rad
     uint8_t relative_angle_unwrap_init; // 大 yaw 连续角累计初始化标志
+    uint8_t relative_angle_unwrap_reject; // 大 yaw 连续角离群样本连续丢弃计数
     float relative_angle_set;        // 相对角度目标值
     float relative_angle_last;       // 上一次相对角度反馈值
     float relative_speed;            // 相对角编码器差分速度

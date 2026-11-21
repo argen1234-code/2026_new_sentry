@@ -19,6 +19,14 @@ def generate_launch_description():
                               description='Publish odom_wheel -> base_footprint TF'),
         DeclareLaunchArgument('wz_gain', default_value='0.80',
                               description='Scale applied to /cmd_vel wz before the chassis'),
+        DeclareLaunchArgument('auto_lift_roll', default_value='false',
+                              description='起栈后若检测到 roll 未抬起，自动发送一次抬起请求'),
+        DeclareLaunchArgument('auto_nav_ready', default_value='false',
+                              description='起栈自动就绪：抬 roll → 大 yaw 到 +90° → 切模式 4'),
+        DeclareLaunchArgument('dry_run', default_value='false',
+                              description='干跑：发往 MCU 的底盘平移量清零（云台/模式照常），用于不动车录包验证'),
+        DeclareLaunchArgument('gimbal_spin_rate', default_value='0.375',
+                              description='CRUISE/HOLD 模式下大 yaw 绕世界 yaw 的慢扫角速度，rad/s（物理逆时针为正；0.375=21.5°/s）'),
         Node(
             package='usb_bridge',
             executable='usb_bridge',
@@ -27,6 +35,8 @@ def generate_launch_description():
             parameters=[config, {
                 'wheel_odom_publish_tf': ParameterValue(
                     LaunchConfiguration('odom_publish_tf'), value_type=bool),
+                'dry_run': ParameterValue(
+                    LaunchConfiguration('dry_run'), value_type=bool),
             }],
         ),
         Node(
@@ -50,6 +60,12 @@ def generate_launch_description():
                 # 这里压回 1/1.70；平移增益 1.08 未补偿。
                 'wz_gain': ParameterValue(
                     LaunchConfiguration('wz_gain'), value_type=float),
+                'auto_lift_roll': ParameterValue(
+                    LaunchConfiguration('auto_lift_roll'), value_type=bool),
+                'auto_nav_ready': ParameterValue(
+                    LaunchConfiguration('auto_nav_ready'), value_type=bool),
+                'gimbal_spin_rate': ParameterValue(
+                    LaunchConfiguration('gimbal_spin_rate'), value_type=float),
             }],
         ),
     ])

@@ -59,6 +59,9 @@ def launch_setup(context: LaunchContext):
                     respawn_delay=2.0,
                     parameters=[configured_params],
                     arguments=["--ros-args", "--log-level", LaunchConfiguration("log_level")],
+                    # 实车由 usb_bridge 发 /joint_states；只有纯模型预览才用静态 publisher
+                    condition=IfCondition(
+                        LaunchConfiguration("use_joint_state_publisher")),
                 ),
                 Node(
                     package="robot_state_publisher",
@@ -102,6 +105,8 @@ def generate_launch_description():
             default_value=os.path.join(description_share, "rviz", "sentry_description.rviz"),
         ),
         DeclareLaunchArgument("use_rviz", default_value="false"),
+        DeclareLaunchArgument("use_joint_state_publisher", default_value="true",
+                              description="Publish default joint states (disable on the real robot)"),
         DeclareLaunchArgument("use_respawn", default_value="false"),
         DeclareLaunchArgument("log_level", default_value="info"),
         OpaqueFunction(function=launch_setup),

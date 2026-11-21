@@ -14,6 +14,8 @@
 
 #include "fake_vel_transform/fake_vel_transform.hpp"
 
+#include "tf2/LinearMath/Matrix3x3.h"
+#include "tf2/LinearMath/Quaternion.h"
 #include "tf2/utils.hpp"
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
@@ -62,10 +64,19 @@ FakeVelTransform::FakeVelTransform(const rclcpp::NodeOptions & options)
     input_cmd_vel_topic_, 10,
     std::bind(&FakeVelTransform::cmdVelCallback, this, std::placeholders::_1));
 
-  odom_sub_ = this->create_subscription<nav_msgs::msg::Odometry>(
-    odom_topic_, 10, std::bind(&FakeVelTransform::odometryCallback, this, std::placeholders::_1));
-  local_plan_sub_ = this->create_subscription<nav_msgs::msg::Path>(
-    local_plan_topic_, 10, std::bind(&FakeVelTransform::localPlanCallback, this, std::placeholders::_1));
+  // 与母工程一致：odom / local_plan 用 message_filters 订阅，并做时间同步，
+  // 导航过程中用同一次观测的 odom yaw 更新本体角 ψ。
+  odom_sub_filter_.subscribe(this, odom_topic_);
+  local_plan_sub_filter_.subscribe(this, local_plan_topic_);
+  odom_sub_filter_.registerCallback(
+    std::bind(&FakeVelTransform::odometryCallback, this, std::placeholders::_1));
+  local_plan_sub_filter_.registerCallback(
+    std::bind(&FakeVelTransform::localPlanCallback, this, std::placeholders::_1));
+
+  sync_ = std::make_unique<message_filters::Synchronizer<SyncPolicy>>(
+    SyncPolicy(100), odom_sub_filter_, local_plan_sub_filter_);
+  sync_->registerCallback(
+    std::bind(&FakeVelTransform::syncCallback, this, std::placeholders::_1, std::placeholders::_2));
 
   // 50Hz Timer to send transform from `robot_base_frame` to `fake_robot_base_frame`
   timer_ = this->create_wall_timer(
@@ -81,6 +92,20 @@ void FakeVelTransform::cmdSpinCallback(const example_interfaces::msg::Float32::S
   spin_speed_ = msg->data;
 }
 
+void FakeVelTransform::updateBaseOrientation(
+  const nav_msgs::msg::Odometry::ConstSharedPtr & msg)
+{
+  const auto & q = msg->pose.pose.orientation;
+  tf2::Quaternion quat(q.x, q.y, q.z, q.w);
+  current_robot_base_angle_ = tf2::getYaw(quat);
+  // robot_base_frame 的局部 z 轴是否朝上。本车 CAD 链为
+  //   base_footprint->base_link rpy(90,0,90) + base_link->gimbal_big_yaw rpy(90,0,0)+关节
+  //   => R = Rz(90)*Rx(180)*Rz(θ)，gimbal_yaw 的 z 轴 = (0,0,-1)（倒置）。
+  // 倒置时绕局部 z 的 Rz(-ψ) 在世界里等于 +ψ，必须取反才能让虚拟帧世界固定
+  // （实测：取反前 gimbal_yaw_fake 以 33°/s 旋转，取反后 0.06°/s）。
+  base_z_up_ = tf2::Matrix3x3(quat).getColumn(2).z() > 0.0;
+}
+
 void FakeVelTransform::odometryCallback(const nav_msgs::msg::Odometry::ConstSharedPtr & msg)
 {
   if (!use_gimbal_) {
@@ -90,7 +115,7 @@ void FakeVelTransform::odometryCallback(const nav_msgs::msg::Odometry::ConstShar
   }
   // NOTE: Haven't synced with local_plan
   if ((rclcpp::Clock().now() - last_controller_activate_time_).seconds() > CONTROLLER_TIMEOUT) {
-    current_robot_base_angle_ = tf2::getYaw(msg->pose.pose.orientation);
+    updateBaseOrientation(msg);
   }
 }
 
@@ -110,6 +135,18 @@ void FakeVelTransform::localPlanCallback(const nav_msgs::msg::Path::ConstSharedP
   last_controller_activate_time_ = rclcpp::Clock().now();
 }
 
+void FakeVelTransform::syncCallback(
+  const nav_msgs::msg::Odometry::ConstSharedPtr & odom_msg,
+  const nav_msgs::msg::Path::ConstSharedPtr & /*local_plan_msg*/)
+{
+  // 导航进行中 body yaw 必须持续更新：否则大 yaw 转起来后 gimbal_yaw_fake
+  // 会跟着头一起转，虚拟帧失效、"朝虚拟 yaw 走"不成立。
+  if (!use_gimbal_) {
+    return;
+  }
+  updateBaseOrientation(odom_msg);
+}
+
 void FakeVelTransform::publishCmdVel()
 {
   std::lock_guard<std::mutex> lock(cmd_vel_mutex_);
@@ -126,7 +163,9 @@ void FakeVelTransform::publishCmdVel()
     return;
   }
 
-  float yaw_diff = current_robot_base_angle_;
+  // 与 publishTransform 用同一个符号：z 轴朝下（本车）时取 +ψ。
+  const float sign = base_z_up_ ? -1.0F : 1.0F;
+  float yaw_diff = sign * static_cast<float>(current_robot_base_angle_);
   geometry_msgs::msg::Twist aft_tf_vel = transformVelocity(latest_cmd_vel_, yaw_diff);
 
   cmd_vel_chassis_pub_->publish(aft_tf_vel);
@@ -138,8 +177,11 @@ void FakeVelTransform::publishTransform()
   t.header.stamp = this->get_clock()->now();
   t.header.frame_id = robot_base_frame_;
   t.child_frame_id = fake_robot_base_frame_;
+  // z 轴朝上（母工程姿态）时发布 −ψ；本车 gimbal_yaw 倒置（z 朝下）时发布 +ψ，
+  // 两者效果都是让 gimbal_yaw_fake 在世界里保持固定朝向。
+  const double sign = base_z_up_ ? -1.0 : 1.0;
   tf2::Quaternion q;
-  q.setRPY(0, 0, use_gimbal_ ? -current_robot_base_angle_ : 0.0);
+  q.setRPY(0, 0, use_gimbal_ ? sign * current_robot_base_angle_ : 0.0);
   t.transform.rotation = tf2::toMsg(q);
   tf_broadcaster_->sendTransform(t);
 }
@@ -153,8 +195,9 @@ geometry_msgs::msg::Twist FakeVelTransform::transformVelocity(
     yaw_diff = 0.0F;
   }
   aft_tf_vel.angular.z = twist->angular.z + spin_speed_;
-  aft_tf_vel.linear.x = twist->linear.x * cos(yaw_diff) + twist->linear.y * sin(yaw_diff);
-  aft_tf_vel.linear.y = -twist->linear.x * sin(yaw_diff) + twist->linear.y * cos(yaw_diff);
+  // 与发布的 TF 保持同一旋转方向（p_G = Rz(yaw_diff)·p_F）。
+  aft_tf_vel.linear.x = twist->linear.x * cos(yaw_diff) - twist->linear.y * sin(yaw_diff);
+  aft_tf_vel.linear.y = twist->linear.x * sin(yaw_diff) + twist->linear.y * cos(yaw_diff);
   return aft_tf_vel;
 }
 

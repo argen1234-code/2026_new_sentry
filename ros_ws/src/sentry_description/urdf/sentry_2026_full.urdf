@@ -27907,10 +27907,13 @@
     <limit effort="10" velocity="5" />
   </joint>
   <joint name="gimbal_big_yaw_joint" type="continuous">
+    <!-- 2026-11-21：轴取负。bridge 的 gimbal_yaw_sign=-1 后关节角=实车物理逆时针角，
+         而 CAD 导出的这条链旋转方向与之相反，导致 sensor_scan_generation 组合出的
+         /odometry 变成 2 倍、RViz 底盘跟着自旋（lio_diag_1538 实测）。取负后 TF 与实车同向。 -->
     <origin xyz="6.5e-09 -0.04721111 0" rpy="1.5707963 0 0" />
     <parent link="base_link" />
     <child link="gimbal_big_yaw" />
-    <axis xyz="0 0 1" />
+    <axis xyz="0 0 -1" />
     <limit effort="10" velocity="5" />
   </joint>
   <joint name="link_spin_joint" type="continuous">
@@ -27930,7 +27933,8 @@
     <parent link="gimbal_big_yaw" />
     <child link="link_roll" />
     <axis xyz="0 0 1" />
-    <limit lower="0" upper="1.3962634" effort="10" velocity="5" />
+    <!-- 2026-11-20 定稿：模型角 = 0.728×raw + 0.2076（睡下=0、直立=80°，传动比 80/109.88 = CAD 原限位），留余量 -->
+    <limit lower="-0.05" upper="1.45" effort="10" velocity="5" />
   </joint>
   <joint name="link_small_yaw_joint" type="continuous">
     <origin xyz="0.046282956 0.011119712 0.033" rpy="-1.5707963 1.0482881e-09 1.8065824" />
@@ -27944,7 +27948,9 @@
     <parent link="link_small_yaw" />
     <child link="link_pitch" />
     <axis xyz="0 0 1" />
-    <limit lower="-0.78539816" upper="0.087266463" effort="10" velocity="5" />
+    <!-- 2026-11-20 定稿：模型角 = -1.0373×raw + 1.6027（实车低头=水平下40°，offset 使模型头竖直）；
+         映射后范围约 −0.878…+0.212，留余量 -->
+    <limit lower="-0.92" upper="0.26" effort="10" velocity="5" />
   </joint>
   <joint name="link_trigger1_joint" type="continuous">
     <origin xyz="-0.051741915 0.053176394 0.058331989" rpy="-1.0230154 0.28353593 -0.77985798" />
@@ -27977,9 +27983,17 @@
     <origin xyz="0.00000000 0.00000000 0.10000000" rpy="1.57079633 0.00000000 1.57079633" />
   </joint>
   <joint name="gimbal_yaw_fixed_joint" type="fixed">
-    <parent link="base_link" />
+    <!-- 2026-11-21：`gimbal_yaw` 是导航用的“本体帧”，应当跟随云台头部（与北极熊一致：
+         robot_base_frame = 云台 yaw link）。原来挂在 base_link(底盘) 上，逼着
+         sensor_scan_generation 反解底盘姿态，云台一扫 /odometry 就成 2 倍、RViz 底盘自旋。
+         改挂到 gimbal_big_yaw 后，/odometry 只比 LIO 多一个静态偏置，导航不再依赖底盘姿态。 -->
+    <parent link="gimbal_big_yaw" />
     <child link="gimbal_yaw" />
-    <origin xyz="0.00000000 0.00000000 0.00000000" rpy="0.00000000 0.00000000 0.00000000" />
+    <!-- 2026-11-21：CAD 链（base_footprint->base_link rpy 90,0,90 + 关节 origin rpy 90,0,0）
+         使本帧 z 轴朝下（roll≈177°）。Nav2/母工程都按“z 朝上”的本体帧编写，
+         倒置会让控制器把目标 y 镜像（nav_fix_1722：目标 +27° 被当成 −27°）。
+         这里绕 x 补 180°，把 gimbal_yaw 摆正；它下面没有其它 link，不影响模型显示。 -->
+    <origin xyz="0.00000000 0.00000000 0.00000000" rpy="3.14159270 0.00000000 0.00000000" />
   </joint>
   <joint name="imu_link_joint" type="fixed">
     <parent link="base_link" />
@@ -27989,6 +28003,8 @@
   <joint name="joint_ref_lidar" type="fixed">
     <parent link="link_laser" />
     <child link="front_mid360" />
-    <origin xyz="-0.21740020 0.10966092 1.34828000" rpy="-0.40142616 -1.57079633 -0.78539816" />
+    <!-- 2026-11-20 标定：天花板平面与 IMU 重力一致（差 0.02°），雷达真实 roll 23.46°（CAD 22.0°）；
+         该修正写在关节系内，与云台 yaw 无关（已验证 yaw=0/90/175/270 下水平均成立） -->
+    <origin xyz="-0.21740020 0.10966092 1.34828000" rpy="0.20475035 -1.55535440 -1.36604597" />
   </joint>
 </robot>

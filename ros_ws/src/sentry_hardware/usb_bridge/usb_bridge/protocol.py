@@ -26,9 +26,13 @@ ID_ROLL_DEBUG = 0x87
 # 与固件 User/Communication/legacy/legacy_proto.h 保持同步
 PROTOCOL_VERSION = 1
 
-# 上位机专用模式（固件 behavior 层映射到现有模式）
+# 统一模式表（与遥控器共用，固件 behavior 层映射到总模式）
 HOST_MODE_STOP = 0
-HOST_MODE_TRANSLATE = 1
+HOST_MODE_FOLLOW = 1
+HOST_MODE_TRANSLATE = HOST_MODE_FOLLOW  # 兼容旧名
+HOST_MODE_SPIN = 2
+HOST_MODE_HOLD = 3    # 驻守：AUTO_SENTINEL（小 yaw 扫描）+ 底盘小陀螺（需 roll 已抬起）
+HOST_MODE_CRUISE = 4  # 巡航：底盘只平移（锁航向）+ 大 yaw 由主机角速度驱动（需 roll 已抬起）
 
 # 上位机控制帧（UnifiedCmd）使用的模式计数字段含义：
 #   vx_mm_s / vy_mm_s : 底盘平移（车体系）
@@ -72,6 +76,9 @@ assert GIMBAL_STATE_LEN == 20
 ROLL_DEBUG_LEN = struct.calcsize(ROLL_DEBUG_FMT)
 assert ROLL_DEBUG_LEN == 32
 
+# UnifiedCmd gimbal_status bits
+CMD_GIMBAL_ROLL_TOGGLE = 0x0002  # bit1：切换 roll 抬起/收起（上升沿；bit0 留给视觉）
+
 # UnifiedCmd chassis_status bits (must match communication_usb.h).
 CMD_VALID = 0x0001
 CMD_MOTION_ENABLE = 0x0002
@@ -85,6 +92,7 @@ STATE_RC_ONLINE = 0x0010
 STATE_RC_OVERRIDE = 0x0020
 STATE_STOWED = 0x0040
 STATE_RC_PRESENT = 0x0004  # 真实遥控在位（SBUS 帧新鲜）
+STATE_TAKEOVER_PENDING = 0x0080  # 遥控已接管，正在等主机动作完成
 
 # 0x86 flags 位
 GIMBAL_FLAG_ENCODER_OK = 0x01

@@ -299,7 +299,8 @@ geometry_msgs::msg::TwistStamped OmniPidPursuitController::computeVelocityComman
   constexpr double sample_spacing = 0.05;  // 与局部代价地图分辨率一致
   // 车体半径内不检查：自车点云落在这一带，查了会误报（原实现只跳过 index 0）。
   // 该值需与 nav2_params.yaml 的 local_costmap.robot_radius 保持一致。
-  constexpr double min_check_dist = 0.26;
+  // 2026-11-20 与新 footprint（±0.273 方块，外接半径 0.387）同步
+  constexpr double min_check_dist = 0.39;
 
   double arc = 0.0;
   double next_sample = 0.0;

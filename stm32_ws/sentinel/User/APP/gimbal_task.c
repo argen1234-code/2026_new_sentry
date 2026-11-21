@@ -306,6 +306,23 @@ static float gimbal_motor_unwrap(gimbal_motor_t *motor, float wrapped_angle)
         delta += 2.0f * GIMBAL_PI;
     }
 
+    /* 离群剔除：单周期 |Δ| > GIMBAL_UNWRAP_MAX_DELTA（0.5 rad/ms ≈ 500 rad/s）不可能是
+     * 真实运动，丢弃并计数；连续多次才重新对齐。否则一次坏帧/重新上电归零就把累计角
+     * 永久偏移 2π，带歪 Omni_chassis 的底盘航向 → 航向环把整车转飞。 */
+    if (fabsf(delta) > GIMBAL_UNWRAP_MAX_DELTA)
+    {
+        if (motor->relative_angle_unwrap_reject < 5u)
+        {
+            motor->relative_angle_unwrap_reject++;
+            return motor->relative_angle_unwrapped;
+        }
+        motor->relative_angle_unwrap_reject = 0u;
+        motor->relative_angle_feedback_last = wrapped_angle;
+        motor->relative_angle_unwrapped = wrapped_angle;
+        return motor->relative_angle_unwrapped;
+    }
+    motor->relative_angle_unwrap_reject = 0u;
+
     motor->relative_angle_unwrapped += delta;
     motor->relative_angle_feedback_last = wrapped_angle;
     return motor->relative_angle_unwrapped;

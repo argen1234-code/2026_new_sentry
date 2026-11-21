@@ -10,6 +10,7 @@
 #include "detect_task.h"
 #include "robot_param.h"
 #include "user_lib.h"
+#include "../../Communication/legacy/legacy_bridge.h"
 #include <string.h>
 
 #if (ROBOT_GIMBAL == ROBOT_GIMBAL_YAW_PITCH_DIRECT)
@@ -96,7 +97,9 @@ __attribute__((used)) void gimbal_set_mode(gimbal_control_t *control)
         return;
     }
     gimbal_behaviour_mode_set(control);
-    remote_ready = (uint8_t)!toe_is_error(DBUS_TOE);
+    /* 遥控离线时，只要上位机链路在线就允许云台/roll 保持（比赛全自动运行）。 */
+    remote_ready = (uint8_t)((!toe_is_error(DBUS_TOE)) ||
+                             (legacy_bridge_host_link_active() != 0u));
     roll_hold = (uint8_t)(gimbal_roll_control_is_allowed() && (gimbal_roll_motion_is_active() || !gimbal_roll_is_lifted()));
 
     control->gimbal_yaw_motor.control_allowed = (uint8_t)(remote_ready && gimbal_feedback_ready(GIMBAL_AXIS_YAW) && imu != NULL && imu->angle.yaw_init_flag != 0U);
@@ -272,17 +275,22 @@ __attribute__((used)) void gimbal_send_cmd(gimbal_control_t *control)
     float pitch_cmd_torque;
     uint8_t small_yaw_data[8] = {0};
     int16_t small_yaw_cmd = 0;
+    uint8_t remote_ready;
 
     if (control == 0)
     {
         return;
     }
 
+    /* 同上：遥控离线但有主机链路时，云台仍可输出（否则 roll 会掉下来）。 */
+    remote_ready = (uint8_t)((!toe_is_error(DBUS_TOE)) ||
+                             (legacy_bridge_host_link_active() != 0u));
+
     roll = &control->roll.position_cmd;
 
     /* 保留现有顺序，优先发送 CAN2 小 yaw 电流帧。 */
     control->small_yaw.current_cmd_raw = 0;
-    if (control->small_yaw.motor.control_allowed != 0U && !toe_is_error(DBUS_TOE) && DJI_MOTOR_MEASURE[GIMBAL_SMALL_YAW_DJI_INDEX].last_fdb_time != 0U && (HAL_GetTick() - DJI_MOTOR_MEASURE[GIMBAL_SMALL_YAW_DJI_INDEX].last_fdb_time) <= 100U)
+    if (control->small_yaw.motor.control_allowed != 0U && remote_ready != 0U && DJI_MOTOR_MEASURE[GIMBAL_SMALL_YAW_DJI_INDEX].last_fdb_time != 0U && (HAL_GetTick() - DJI_MOTOR_MEASURE[GIMBAL_SMALL_YAW_DJI_INDEX].last_fdb_time) <= 100U)
     {
         small_yaw_cmd = (int16_t)fp32_constrain(control->small_yaw.motor.given_current * (16384.0f / SMALL_YAW_6020_CURRENT_LIMIT_A), -16384.0f, 16384.0f);
         control->small_yaw.current_cmd_raw = small_yaw_cmd;
@@ -291,7 +299,7 @@ __attribute__((used)) void gimbal_send_cmd(gimbal_control_t *control)
     small_yaw_data[1] = (uint8_t)small_yaw_cmd;
     control->small_yaw.can_send_status = canx_send_data(&hfdcan2, CAN_SMALL_YAW_CURRENT_CMD_ID, small_yaw_data, 8U);
 
-    if ((control->gimbal_yaw_motor.mode == GIMBAL_MOTOR_RAW) || (gimbal_feedback_ready(GIMBAL_AXIS_YAW) == 0u) || toe_is_error(DBUS_TOE))
+    if ((control->gimbal_yaw_motor.mode == GIMBAL_MOTOR_RAW) || (gimbal_feedback_ready(GIMBAL_AXIS_YAW) == 0u) || (remote_ready == 0U))
     {
         yaw_can_set_current = 0.0f;
     }
@@ -300,7 +308,7 @@ __attribute__((used)) void gimbal_send_cmd(gimbal_control_t *control)
         yaw_can_set_current = control->gimbal_yaw_motor.given_current;
     }
 
-    if ((control->gimbal_pitch_motor.mode == GIMBAL_MOTOR_RAW) || (gimbal_feedback_ready(GIMBAL_AXIS_PITCH) == 0u) || toe_is_error(DBUS_TOE))
+    if ((control->gimbal_pitch_motor.mode == GIMBAL_MOTOR_RAW) || (gimbal_feedback_ready(GIMBAL_AXIS_PITCH) == 0u) || (remote_ready == 0U))
     {
         pitch_can_set_current = 0.0f;
     }

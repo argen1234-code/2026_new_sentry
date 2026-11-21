@@ -62,9 +62,12 @@ __attribute__((used)) void chassis_feedback_update(chassis_move_t *chassis_move_
 	{
 		if ((chassis_move_update->chassis_yaw_motor != NULL) && (chassis_move_update->chassis_yaw_motor->angle_offset_init != 0u) && (toe_is_error(YAW_GIMBAL_MOTOR_TOE) == 0U))
 		{
-			/* 云台绝对航向减大 yaw 关节角，得到底盘航向。 */
+			/* 云台绝对航向减大 yaw 关节角，得到底盘航向。
+			 * 必须用解缠角：折叠值在关节跨 ±180° 时会让"底盘航向"整跳 2π，
+			 * 航向保持/跟随环会把这当成真实误差，把整车拖着转
+			 * （probe_2301 实测：关节跨 −180° 后底盘四轮 0.67 m/s、自转 400°、LIO 丢失）。 */
 			yaw_relative_angle = chassis_move_update->chassis_yaw_motor->relative_angle;
-			if ((chassis_move_update->chassis_mode == CHASSIS_VECTOR_SPIN) && (chassis_move_update->chassis_yaw_motor->relative_angle_unwrap_init != 0u))
+			if (chassis_move_update->chassis_yaw_motor->relative_angle_unwrap_init != 0u)
 			{
 				yaw_relative_angle = chassis_move_update->chassis_yaw_motor->relative_angle_unwrapped;
 			}

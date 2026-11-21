@@ -14,7 +14,8 @@ usb_bridge:
     wheel_radius: 0.075
     # chassis_fw sends the output-shaft single-turn angle, which wraps every
     # 2*pi/19.2032 = 0.3272 rad instead of 2*pi.
-    wheel_position_wrap_rad: 0.3272
+    # 新固件 0x83 的 position_rad 是 3508 编码器角（0..2π），按 2π 解缠
+    wheel_position_wrap_rad: 6.2831853
     wheel_joint_signs: [-1.0, 1.0, 1.0, -1.0]
     # 外置里程计（0x85）。frame_yaw 暂沿用 cmd_vel_to_unified 的底盘安装角，
     # 真机标定后再回填；publish_tf 默认关闭，只在标定启动里打开，避免与
@@ -24,3 +25,26 @@ usb_bridge:
     wheel_odom_publish_tf: false
     odom_wheel_frame: odom_wheel
     odom_base_frame: base_footprint
+
+    # 云台关节 TF 绑定（2026-11-20 实车标定）
+    # 大 yaw 零位取“起身（工作）姿态”：该姿态电机原始读数 −3.064969 rad，
+    # 取 offset=+3.064969 使工作姿态发布为 0（睡下姿态则显示约 −6°）；
+    # pitch 低头 1.3403 / 抬头 2.3907，roll 睡下 −0.2852 / 起身 1.6325，
+    # 符号均为 +1、零位 0 直接可用。
+    publish_gimbal_joints: true
+    # 2026-11-21 修正符号：实车"顺时针 = 编码器增大"，所以关节角取 -raw 才与物理同向
+    # （逆时针为正）。为零位仍落在抬起朝前姿态（raw≈-3.064969），offset 取 +3.064969 的
+    # 相反数：joint = -raw - 3.064969 → 抬起朝前 = 0。RViz 头部转向随实车。
+    gimbal_yaw_sign: -1.0
+    gimbal_yaw_offset: -3.064969
+    # pitch（2026-11-20 定稿，实车目视确认）：
+    #   低头到底 = 水平向下 40°，电机行程 38.56° → 系数 k=1.0373；
+    #   模型零位不在关节 0（CAD 前倾），offset 取 1.6027 时模型头竖直；
+    #   模型角 = -1.0373×raw + 1.6027（水平姿态 raw≈2.077 → 模型 -0.552）
+    gimbal_pitch_sign: -1.0373
+    gimbal_pitch_offset: 1.6027
+    # roll（2026-11-20 定稿，截图逐档比对确认）：睡下 raw=−0.2852（模型 0）、
+    # 直立起身 raw=1.6325；电行程 1.9177 rad=109.88°，实车直立=80°（与 CAD 限位一致）
+    # → 系数 k=0.728；模型角 = 0.728×raw + 0.2076（直立时 1.396 rad = 80°）
+    gimbal_roll_sign: 0.728
+    gimbal_roll_offset: 0.2076

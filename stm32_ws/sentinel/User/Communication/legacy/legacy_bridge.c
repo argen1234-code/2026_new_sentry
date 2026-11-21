@@ -58,27 +58,28 @@ static uint8_t s_seq_state;
 static uint8_t s_seq_hb;
 static uint8_t s_seq_gimbal;
 static uint8_t s_seq_rolldbg;
+static uint8_t s_seq_wheel;
 static uint32_t s_last_state_ms;
 static uint32_t s_last_hb_ms;
 static uint32_t s_last_gimbal_ms;
 static uint32_t s_last_rolldbg_ms;
+static uint32_t s_last_wheel_ms;
 
 /* ========================= 工具 ========================= */
 
-static uint8_t bridge_due(uint32_t now_ms, uint32_t *last_ms, uint32_t period_ms)
+/* 只判断是否到期；时间戳必须由调用方在“发送成功”后更新，
+ * 否则 CDC 忙时被丢弃的帧要再等一个周期（0x83/0x82 曾因此永远发不出去）。 */
+static uint8_t bridge_due(uint32_t now_ms, const uint32_t *last_ms, uint32_t period_ms)
 {
-    if ((*last_ms == 0u) || ((uint32_t)(now_ms - *last_ms) >= period_ms))
-    {
-        *last_ms = now_ms;
-        return 1u;
-    }
-    return 0u;
+    return ((*last_ms == 0u) || ((uint32_t)(now_ms - *last_ms) >= period_ms)) ? 1u : 0u;
 }
 
 static uint8_t bridge_send(uint8_t msg_id, uint8_t *seq,
                            const uint8_t *payload, uint16_t payload_len)
 {
-    uint8_t frame[LEGACY_MAX_FRAME];
+    /* 必须是静态缓冲：USB FS 的发送是异步的（DMA/中断在函数返回后还在读它），
+     * 之前用栈上数组，长帧（0x83，64 字节）会在传输途中被覆盖而丢失。 */
+    static uint8_t frame[LEGACY_MAX_FRAME];
     const uint16_t len = legacy_encode_frame(frame, msg_id, (*seq)++, payload, (uint8_t)payload_len);
     if (len != 0u)
     {
@@ -116,8 +117,10 @@ static void bridge_on_frame(const legacy_frame_t *frame, void *user)
         }
 
         /* 上位机专用模式：未知编号一律按 STOP 处理（安全优先） */
-        s_ctrl.mode = (cmd.chassis_mode == LEGACY_HOST_MODE_TRANSLATE) ?
-                      LEGACY_HOST_MODE_TRANSLATE : LEGACY_HOST_MODE_STOP;
+        /* 模式表与遥控共用：0 STOP / 1 FOLLOW / 2 SPIN / 3 HOLD 驻守 / 4 CRUISE 巡航；未知一律 STOP */
+        s_ctrl.mode = ((cmd.chassis_mode >= LEGACY_HOST_MODE_STOP) &&
+                       (cmd.chassis_mode <= LEGACY_HOST_MODE_CRUISE)) ?
+                      (uint8_t)cmd.chassis_mode : (uint8_t)LEGACY_HOST_MODE_STOP;
 
         s_ctrl.vx_mps = (float)cmd.vx_mm_s * 0.001f;
         s_ctrl.vy_mps = (float)cmd.vy_mm_s * 0.001f;
@@ -125,6 +128,7 @@ static void bridge_on_frame(const legacy_frame_t *frame, void *user)
 
         s_ctrl.active = ((cmd.chassis_status & LEGACY_CMD_VALID) != 0u) ? 1u : 0u;
         s_motion_bit = ((cmd.chassis_status & LEGACY_CMD_MOTION_ENABLE) != 0u) ? 1u : 0u;
+        s_ctrl.roll_toggle = ((cmd.gimbal_status & LEGACY_GIMBAL_CMD_ROLL_TOGGLE) != 0u) ? 1u : 0u;
 
         s_cmd_rx_ms = (now_ms != 0u) ? now_ms : 1u;
         s_ctrl.last_cmd_ms = s_cmd_rx_ms;
@@ -227,6 +231,7 @@ static uint8_t bridge_state_status(uint32_t now_ms)
     }
     if (s_rc_override != 0u) status |= LEGACY_STATE_RC_OVERRIDE;
     if (!gimbal_roll_is_lifted()) status |= LEGACY_STATE_STOWED;
+    if (gimbal_takeover_pending_is_active()) status |= LEGACY_STATE_TAKEOVER_PENDING;
     return status;
 }
 
@@ -237,7 +242,7 @@ static uint8_t bridge_mode_byte(void)
     return (uint8_t)((gimbal << 4) | chassis);
 }
 
-static void bridge_send_state(uint32_t now_ms)
+static uint8_t bridge_send_state(uint32_t now_ms)
 {
     uint8_t payload[LEGACY_MCU_STATE_LEN];
     const float *imu = get_INS_angle_point();
@@ -257,10 +262,10 @@ static void bridge_send_state(uint32_t now_ms)
     payload[37] = bridge_state_status(now_ms);
     legacy_write_u16(&payload[38], 0u);
 
-    bridge_send(LEGACY_ID_MCU_STATE, &s_seq_state, payload, LEGACY_MCU_STATE_LEN);
+    return bridge_send(LEGACY_ID_MCU_STATE, &s_seq_state, payload, LEGACY_MCU_STATE_LEN);
 }
 
-static void bridge_send_gimbal_state(uint32_t now_ms)
+static uint8_t bridge_send_gimbal_state(uint32_t now_ms)
 {
     uint8_t payload[LEGACY_GIMBAL_STATE_LEN];
     const MITMeasure_t *yaw = &MIT_MOTOR_MEASURE[GIMBAL_YAW_MIT_INDEX];
@@ -283,7 +288,7 @@ static void bridge_send_gimbal_state(uint32_t now_ms)
     payload[17] = flags;
     legacy_write_u16(&payload[18], 0u);
 
-    bridge_send(LEGACY_ID_GIMBAL_STATE, &s_seq_gimbal, payload, LEGACY_GIMBAL_STATE_LEN);
+    return bridge_send(LEGACY_ID_GIMBAL_STATE, &s_seq_gimbal, payload, LEGACY_GIMBAL_STATE_LEN);
 }
 
 /* [临时诊断] roll 控制量/反馈原始快照，供录包分析 */
@@ -319,7 +324,48 @@ static uint8_t bridge_send_roll_debug(uint32_t now_ms)
     return bridge_send(LEGACY_ID_ROLL_DEBUG, &s_seq_rolldbg, payload, LEGACY_ROLL_DEBUG_LEN);
 }
 
-static void bridge_send_heartbeat(uint32_t now_ms)
+/* 四轮 3508 状态（0x83）：速度 m/s、编码器角 0..2π、温度；力矩暂不标定，发 0。 */
+static uint8_t bridge_send_wheel_state(uint32_t now_ms)
+{
+    uint8_t payload[LEGACY_WHEEL_STATE_LEN];
+    uint8_t online_mask = 0u;
+
+    for (uint8_t i = 0U; i < CHASSIS_MODULE_NUM; i++)
+    {
+        const motor_measure_t *m = chassis_move.chassis_3508[i].chassis_motor_measure;
+
+        if ((m != NULL) && (m->last_fdb_time != 0U) &&
+            ((uint32_t)(now_ms - m->last_fdb_time) <= 100U))
+        {
+            online_mask |= (uint8_t)(1u << i);
+        }
+    }
+
+    legacy_write_u32(&payload[0], now_ms);
+    payload[4] = online_mask;
+    payload[5] = (uint8_t)(chassis_move.chassis_mode & 0x0Fu);
+    legacy_write_u16(&payload[6], 0u);
+    legacy_write_u16(&payload[8], 0u);
+
+    for (uint8_t i = 0U; i < CHASSIS_MODULE_NUM; i++)
+    {
+        const motor_measure_t *m = chassis_move.chassis_3508[i].chassis_motor_measure;
+        const float speed = chassis_move.chassis_3508[i].speed_filtered;
+        const float pos = (m != NULL) ?
+                          ((float)m->ecd * (2.0f * 3.14159265f / 8192.0f)) : 0.0f;
+        const uint8_t temp = (m != NULL) ? m->temperate : 0u;
+
+        legacy_write_f32(&payload[10U + (4U * i)], speed);
+        legacy_write_f32(&payload[26U + (4U * i)], pos);
+        payload[42U + i] = temp;
+        payload[46U + i] = temp;
+        legacy_write_u16(&payload[50U + (2U * i)], 0u);
+    }
+
+    return bridge_send(LEGACY_ID_WHEEL_STATE, &s_seq_wheel, payload, LEGACY_WHEEL_STATE_LEN);
+}
+
+static uint8_t bridge_send_heartbeat(uint32_t now_ms)
 {
     uint8_t payload[LEGACY_MCU_HEARTBEAT_LEN];
 
@@ -328,7 +374,7 @@ static void bridge_send_heartbeat(uint32_t now_ms)
     payload[5] = LEGACY_STATE_HOST_ONLINE | LEGACY_STATE_RC_ONLINE;
     legacy_write_u16(&payload[6], 0u);
 
-    bridge_send(LEGACY_ID_MCU_HEARTBEAT, &s_seq_hb, payload, LEGACY_MCU_HEARTBEAT_LEN);
+    return bridge_send(LEGACY_ID_MCU_HEARTBEAT, &s_seq_hb, payload, LEGACY_MCU_HEARTBEAT_LEN);
 }
 
 /* ========================= 对外接口 ========================= */
@@ -356,6 +402,7 @@ void legacy_bridge_init(void)
     s_last_hb_ms = 0u;
     s_last_gimbal_ms = 0u;
     s_last_rolldbg_ms = 0u;
+    s_last_wheel_ms = 0u;
 }
 
 void legacy_bridge_feed_rx(const uint8_t *data,
@@ -385,11 +432,17 @@ void legacy_bridge_tick(void)
     {
         if (bridge_due(now_ms, &s_last_state_ms, LEGACY_BRIDGE_STATE_PERIOD_MS))
         {
-            bridge_send_state(now_ms);
+            if (bridge_send_state(now_ms) == 0u)
+            {
+                s_last_state_ms = now_ms;
+            }
         }
         if (bridge_due(now_ms, &s_last_gimbal_ms, LEGACY_BRIDGE_GIMBAL_PERIOD_MS))
         {
-            bridge_send_gimbal_state(now_ms);
+            if (bridge_send_gimbal_state(now_ms) == 0u)
+            {
+                s_last_gimbal_ms = now_ms;
+            }
         }
         /* 0x87 与 0x86 共用 CDC：同一 tick 第二条会 BUSY 被丢，改为失败不更新时间戳、
          * 下个循环重试，从而自然错开到不同 tick。 */
@@ -400,9 +453,20 @@ void legacy_bridge_tick(void)
                 s_last_rolldbg_ms = now_ms;
             }
         }
+        /* 0x83 轮速：与其它帧共用 CDC，发送失败不更新时间戳，下个循环重试。 */
+        if (bridge_due(now_ms, &s_last_wheel_ms, LEGACY_BRIDGE_STATE_PERIOD_MS))
+        {
+            if (bridge_send_wheel_state(now_ms) == 0u)
+            {
+                s_last_wheel_ms = now_ms;
+            }
+        }
         if (bridge_due(now_ms, &s_last_hb_ms, LEGACY_BRIDGE_HEARTBEAT_PERIOD_MS))
         {
-            bridge_send_heartbeat(now_ms);
+            if (bridge_send_heartbeat(now_ms) == 0u)
+            {
+                s_last_hb_ms = now_ms;
+            }
         }
     }
 

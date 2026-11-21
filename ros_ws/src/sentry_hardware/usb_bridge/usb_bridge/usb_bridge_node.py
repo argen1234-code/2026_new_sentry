@@ -8,6 +8,7 @@ The STM32 enumerates as USB CDC with VID:PID 0483:5740. The node auto-detects
 that port so it never opens the DAPLink or the LiDAR serial port by mistake.
 """
 
+import copy
 import time
 
 import math
@@ -64,6 +65,14 @@ WHEEL_JOINTS = [
     'wheel_front_right_joint',
 ]
 WHEEL_JOINT_SIGNS = [-1.0, 1.0, 1.0, -1.0]
+
+# 云台关节（与 URDF 同名）：实车角度来自 0x86/0x87，零位与符号可标定。
+GIMBAL_JOINTS = [
+    'gimbal_big_yaw_joint',
+    'link_pitch_joint',
+    'link_roll_joint',
+    'link_small_yaw_joint',
+]
 WHEEL_RADIUS_M = 0.045
 WHEEL_POSITION_WRAP_RAD = 25.0
 
@@ -89,6 +98,18 @@ class UsbBridge(Node):
         self.declare_parameter('wheel_odom_publish_tf', False)
         self.declare_parameter('odom_wheel_frame', 'odom_wheel')
         self.declare_parameter('odom_base_frame', 'base_footprint')
+        # 云台关节 TF 绑定
+        self.declare_parameter('publish_gimbal_joints', True)
+        self.declare_parameter('joint_states_topic', '/joint_states')
+        self.declare_parameter('gimbal_yaw_sign', 1.0)
+        self.declare_parameter('gimbal_yaw_offset', 0.0)
+        self.declare_parameter('gimbal_pitch_sign', 1.0)
+        self.declare_parameter('gimbal_pitch_offset', 0.0)
+        self.declare_parameter('gimbal_roll_sign', 1.0)
+        self.declare_parameter('gimbal_roll_offset', 0.0)
+        # 干跑：只把底盘平移量清零（云台 wz、模式、状态照常下发）。
+        # 用于"整车跑、云端转、底盘不动"的录包验证；/unified_cmd 里仍是完整指令。
+        self.declare_parameter('dry_run', False)
 
         self.port_param = str(self.get_parameter('port').value)
         self.baud = int(self.get_parameter('baud').value)
@@ -150,11 +171,21 @@ class UsbBridge(Node):
         self.gimbal_pub = self.create_publisher(GimbalState, '/gimbal/state', 10)
         self.roll_debug_pub = self.create_publisher(Float64MultiArray, '/gimbal/roll_debug', 10)
         self.tf_broadcaster = TransformBroadcaster(self) if self.odom_publish_tf else None
-        self.joint_pub = self.create_publisher(JointState, 'serial/joint_states_raw', 10)
+        self.joint_pub = self.create_publisher(
+            JointState, str(self.get_parameter('joint_states_topic').value), 10)
+        self.create_timer(0.02, self._publish_joint_states)
         self.diag_pub = self.create_publisher(DiagnosticArray, '/diagnostics', 10)
         # 最近一帧 0x81 的链路/接管/收起位，供诊断与 /gimbal/state 合并使用
         self.last_mcu_status = 0
         self.gimbal_state = None
+        self.gimbal_yaw_joint_raw = None
+        # 大 yaw 编码器是单圈 ±π，工作零位离分支割点只有 ~9°：不解缠的话
+        # /joint_states 会在 -0.08 ↔ 6.21 rad 之间整跳 2π（probe_2251 实测抖动根因）。
+        self.gimbal_yaw_last_raw = None
+        self.gimbal_yaw_unwrapped = 0.0
+        self.gimbal_pitch_joint_raw = None
+        self.gimbal_roll_joint_raw = None
+        self.last_wheel_state = None
         self.create_subscription(UnifiedCmd, '/unified_cmd', self.on_unified_cmd, 10)
 
         self.create_timer(self.poll_period, self.poll_rx)
@@ -321,6 +352,10 @@ class UsbBridge(Node):
                                            throttle_duration_sec=2.0)
                     continue
                 self.gimbal_state = state
+                self.gimbal_yaw_joint_raw = math.radians(
+                    float(state['enc_yaw_udeg']) / 1e6)
+                self.gimbal_pitch_joint_raw = math.radians(
+                    float(state['pitch_udeg']) / 1e6)
                 self.publish_gimbal_state(state)
             elif frame.msg_id == ID_ROLL_DEBUG:
                 self.rx_frames += 1
@@ -330,6 +365,8 @@ class UsbBridge(Node):
                     self.get_logger().warn(f'Bad roll debug frame: {exc}',
                                            throttle_duration_sec=2.0)
                     continue
+                self.gimbal_roll_joint_raw = math.radians(
+                    float(state['roll_pos_udeg']) / 1e6)
                 msg = Float64MultiArray()
                 msg.data = [
                     float(state['mcu_ts_ms']),
@@ -377,6 +414,13 @@ class UsbBridge(Node):
             command = self.last_cmd
         else:
             command = ZeroUnifiedCmd()
+
+        if bool(self.get_parameter('dry_run').value):
+            # 干跑：底盘平移清零，云台 wz / 模式 / 状态位保持原样。
+            # /unified_cmd 话题（录包看到的）仍是完整指令，只有发往 MCU 的这份被清。
+            command = copy.copy(command)
+            command.vx_mm_s = 0
+            command.vy_mm_s = 0
 
         frame = encode_unified_cmd(
             self._next_seq(), command,
@@ -444,6 +488,30 @@ class UsbBridge(Node):
         self.wheel_last_raw[index] = raw
         return self.wheel_unwrapped[index]
 
+    def _unwrap_gimbal_yaw(self, raw):
+        """大 yaw 按增量解缠（wrap=2π），发布连续角。
+
+        编码器单圈 ±π，工作零位 raw≈-3.065 离 -π 只有 0.08 rad，任何小抖动都会让
+        `raw + offset` 在 -0.077 与 6.206 之间跳 2π；下游（自动摆 yaw）会把这当成
+        一次 360° 旋转，目标误差每 tick 翻符号 → 原地抖。解缠后 /joint_states 连续，
+        URDF 该关节是 continuous，不受影响。
+        """
+        last = self.gimbal_yaw_last_raw
+        if last is None:
+            self.gimbal_yaw_last_raw = raw
+            self.gimbal_yaw_unwrapped = raw
+            return raw
+
+        delta = raw - last
+        if delta > math.pi:
+            delta -= 2.0 * math.pi
+        elif delta < -math.pi:
+            delta += 2.0 * math.pi
+
+        self.gimbal_yaw_unwrapped += delta
+        self.gimbal_yaw_last_raw = raw
+        return self.gimbal_yaw_unwrapped
+
     def publish_wheel_state(self, seq, state):
         now = self.get_clock().now().to_msg()
 
@@ -463,16 +531,53 @@ class UsbBridge(Node):
         msg.temp_motor_c = state['temp_motor_c']
         self.chassis_pub.publish(msg)
 
+        self.last_wheel_state = state
+
+    def _publish_joint_states(self):
+        """50 Hz：轮速（若有 0x83）+ 云台实车角度（0x86/0x87）。"""
         js = JointState()
-        js.header.stamp = now
-        js.name = list(WHEEL_JOINTS)
+        js.header.stamp = self.get_clock().now().to_msg()
+        js.name = []
         js.position = []
         js.velocity = []
+
+        # 四个轮关节必须每帧都发：没有 0x83 轮速时发 0，否则 robot_state_publisher
+        # 不会发布这些坐标帧，RViz 会把轮子都画在原点（看起来像叠在一起）。
+        st = self.last_wheel_state
         for i, sign in enumerate(self.wheel_signs):
-            unwrapped = self._unwrap_wheel(i, state['position_rad'][i])
-            js.position.append(sign * unwrapped)
-            js.velocity.append(sign * state['speed_mps'][i] / self.wheel_radius)
-        self.joint_pub.publish(js)
+            if st is not None:
+                unwrapped = self._unwrap_wheel(i, st['position_rad'][i])
+                js.name.append(WHEEL_JOINTS[i])
+                js.position.append(sign * unwrapped)
+                js.velocity.append(sign * st['speed_mps'][i] / self.wheel_radius)
+            else:
+                js.name.append(WHEEL_JOINTS[i])
+                js.position.append(0.0)
+                js.velocity.append(0.0)
+
+        if bool(self.get_parameter('publish_gimbal_joints').value):
+            # 大 yaw 必须是解缠后的连续角，否则跨 ±π 时整跳 2π
+            yaw_raw = (None if self.gimbal_yaw_joint_raw is None
+                       else self._unwrap_gimbal_yaw(self.gimbal_yaw_joint_raw))
+            gimbal = (
+                ('gimbal_big_yaw_joint', yaw_raw,
+                 float(self.get_parameter('gimbal_yaw_sign').value),
+                 float(self.get_parameter('gimbal_yaw_offset').value)),
+                ('link_pitch_joint', self.gimbal_pitch_joint_raw,
+                 float(self.get_parameter('gimbal_pitch_sign').value),
+                 float(self.get_parameter('gimbal_pitch_offset').value)),
+                ('link_roll_joint', self.gimbal_roll_joint_raw,
+                 float(self.get_parameter('gimbal_roll_sign').value),
+                 float(self.get_parameter('gimbal_roll_offset').value)),
+                ('link_small_yaw_joint', 0.0, 1.0, 0.0),
+            )
+            for name, raw, sign, offset in gimbal:
+                js.name.append(name)
+                js.position.append(0.0 if raw is None else sign * raw + offset)
+                js.velocity.append(0.0)
+
+        if js.name:
+            self.joint_pub.publish(js)
 
     def publish_imu_state(self, state):
         msg = Imu()

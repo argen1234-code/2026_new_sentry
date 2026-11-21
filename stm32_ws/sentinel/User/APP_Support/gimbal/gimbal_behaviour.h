@@ -91,6 +91,9 @@ bool gimbal_roll_target_is_lifted(void);
 bool gimbal_roll_motion_is_active(void);
 bool gimbal_roll_control_is_allowed(void);
 bool gimbal_roll_safe_yaw_request_is_active(void);
+
+/** @brief 遥控接管等待中（主机动作尚未到位） */
+bool gimbal_takeover_pending_is_active(void);
 bool gimbal_small_yaw_control_is_allowed(void);
 void gimbal_roll_motion_complete(void);
 void gimbal_roll_motion_cancel(void);
