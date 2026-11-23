@@ -665,8 +665,8 @@ velocity_smoother:
     # True 才会按 max_velocity 缩放；否则 0.5 m/s 这类超限指令会原样下发
     scale_velocities: True
     feedback: "OPEN_LOOP"
-    # 速度上限：1.2 m/s 前进 / 0.6 m/s 横移 / 1.3 rad/s。前进由 0.9 提到 1.2 是
-    # 2026-10-30 回放调参 R9/U1 的结论（移动中位速 +36%、到点 8/8、路径间距不变差）。
+    # 速度上限：1.4 m/s 前进 / 0.6 m/s 横移 / 0.8 rad/s（2026-11-22 V1 定档）。
+    # 演进：0.9 → 1.2（2026-10-30 回放 R9/U1）→ 1.4；转角速度 1.3 → 0.8 与 v_angular 对齐。
     # 加速度仍是底盘斜坡 2.5 m/s^2、4.0 rad/s^2；固件侧 vx 上限 5.2 m/s、斜坡
     # 10 m/s^2、wz 12 rad/s，都在这些值之上，不构成额外截断。
     # 这三组值必须与 usb_bridge.launch.py 的 max_vx/max_vy/max_wz 同步，

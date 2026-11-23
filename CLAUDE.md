@@ -37,8 +37,22 @@
      摘要见 `docs/ustc_robowalker_2025.md`。
      对比重点：轮速融合与置信度度量、ESDF 梯度插值与两步优化、MPC 横向误差优先、
      底盘力控解算。
+   - **北理工 追梦（RM2026；同构 ROS 2 Humble + MINCO + SE(2) MPC）**：`reference/navi_minco_bit`
+     （经 ghfast 镜像克隆于 2026-11-23，commit `8288b75`）。
+     对比重点：`src/navigation/minco_planner`、`src/navigation/minco_controller`（SE(2) MPC、
+     控制延迟补偿、杆臂补偿）、`src/perception/rog_map`（ROGMap + Signed ESDF），以及各模块
+     README 的"性能方向"与实车基线（ROGMap 0.05 m / 10×10×1.5 m、MINCO 20 Hz、控制 100 Hz、
+     MPC 时域 0.5 s）。
+   - **浙大 Hello World（RM2026；轮腿哨兵）**：`reference/HWSentryNav26`
+     （经 ghfast 镜像克隆于 2026-11-23，commit `f5f9412`）。
+     对比重点：`DESIGN.md` 的 LPV 隐状态模型 + 自研 FDDP MPC（预测 2 s / 40 步 × 50 ms、
+     由底盘反馈 20 Hz 驱动）、MINCO 跨地形、动态障碍多步预测。代码为 ROS 2 Jazzy，
+     不能直接编进本工程，只对比设计/参数。
    - 注：`reference/` 是按需更新的本地副本，查之前先 `git -C reference/<工程> pull`
      确认是否已有新代码（尤其上面两个中科大仓库，作者说会陆续放出）。
+     本机 `github.com` 在 `/etc/hosts` 被指向 `127.0.0.1`，GitHub 仓库一律经
+     `https://ghfast.top/https://github.com/<owner>/<repo>` 克隆（上述两个新仓库的 origin
+     已指向该地址，`git pull` 可直接用）。
 10. **任务分阶段 + plan 模式**：每个阶段开始前先进入 plan 模式，把目标、范围、验证方式与用户
     核对清楚，批准后再执行。
 11. **车体运动调试的数据流程**：涉及车体运动的调试，先准备好检测手段（`ros2 topic echo`、
@@ -76,4 +90,6 @@
   - `pb2025_sentry_nav`：北极熊，同构 ROS 2 + Nav2 栈
   - `z-localization`：东北大学 TDT，定位栈
   - `Batch-LIWO`、`MINCO-Omni-Planner`：中科大 RoboWalker，目前只有 README 占位
+  - `navi_minco_bit`：北理工追梦 RM2026，ROS 2 Humble + ROGMap + MINCO + SE(2) MPC
+  - `HWSentryNav26`：浙大 Hello World RM2026 轮腿哨兵，Jazzy + MINCO + FDDP MPC
   - `工创底盘里程计例程`：外置里程计 + 麦克纳姆底盘的 STM32 例程

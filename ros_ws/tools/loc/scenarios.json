@@ -1,0 +1,27 @@
+{
+  "S1": {
+    "bag": "~/bags/lab1121_base_1831",
+    "pcd": "ros_ws/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1121.pcd",
+    "description": "Startup in the lab corridor from recorded raw data. Candidate reproduction of stationary ambiguity.",
+    "reference": "recorded_tf_only"
+  },
+  "S2": {
+    "bag": "~/bags/abr/round08e_t2_1628",
+    "pcd": "maps/corridor_1102.pcd",
+    "description": "Occlusion followed by historical recovery. The recording used wheel fusion and different mounting geometry.",
+    "reference": "recorded_tf_only"
+  },
+  "S3": {
+    "bag": "~/bags/abr/round18_10x_1836",
+    "pcd": "maps/corridor_1102.pcd",
+    "description": "Long navigation recording with the prior hardware and wheel fusion.",
+    "reference": "recorded_tf_only"
+  },
+  "S4": {
+    "bag": "~/bags/lab1121_base_1831",
+    "pcd": "ros_ws/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1121.pcd",
+    "init_pose": [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+    "description": "Same inputs as S1 with 0.5 m initial map-to-odom x offset.",
+    "reference": "recorded_tf_only"
+  }
+}

@@ -115,7 +115,7 @@ def main():
     episodes, run_start, origin = [], None, None
     for t, vx, vy, wz in d["cmd"]:
         o = C.pose_at(d["odom"], t)
-        if math.hypot(vx, vy) > 0.20 and o[4] < 0.05 and o[5] < 0.05:
+        if math.hypot(vx, vy) > 0.20 and abs(o[4]) < 0.05 and abs(o[5]) < 0.05:
             if run_start is None:
                 run_start, origin = t, (o[1], o[2])
         elif run_start is not None:

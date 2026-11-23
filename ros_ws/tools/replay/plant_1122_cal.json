@@ -1,0 +1,16 @@
+{
+  "v_gain": 0.53,
+  "wz_gain": 0.6,
+  "lag_tau": 0.15,
+  "latency": 0.1,
+  "deadband_v": 0.22,
+  "deadband_w": 0.25,
+  "deadband_frame": "chassis",
+  "frame_yaw_deg": -135.0,
+  "cmd_scale": 1.5,
+  "cmd_max": 1.2,
+  "v_max": 1.3,
+  "accel_limit": 3.0,
+  "decel_limit": 1.2,
+  "_comment": "v_gain=0.53 fitted from two replay baselines vs the recorded bag: gain 0.46 -> moving median 0.462 / leg 12.6 s; gain 0.62 -> 0.75 / 9.2 s; real bag -> 0.586 / ~11.4 s => interpolate 0.52-0.53. Previous notes: 0.46 came from the open-loop probe (unified 1.2 -> 0.55), 0.62 from matching the cmd->achieved ratio 1.12 (overshot because the replay controller also commands higher). Effective plant gain = cmd_scale 1.5 x v_gain."
+}

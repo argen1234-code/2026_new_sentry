@@ -12,7 +12,8 @@
 
 | 参数 | 当前值 | 说明 |
 |---|---|---|
-| `max_vx` / `max_vy` / `max_wz` | `1.2` / `1.2` / `1.3` | 超限直接钳位（`usb_bridge.launch.py` 同值）；上游 `velocity_smoother` 另有 `[1.2, 0.60, 0.8]` 的限幅 |
+| `max_vx` / `max_vy` / `max_wz` | `1.4` / `1.2` / `1.3` | 超限直接钳位（`usb_bridge.launch.py` 同值）；上游 `velocity_smoother` 另有 `[1.4, 0.60, 0.8]` 的限幅（2026-11-22 V1 定档） |
+| `speed_scale` | `1.5` | 旋转后、钳位前生效，补偿中低指令的实速（2026-11-22 标定：稳态增益 0.62–0.69） |
 | `frame_yaw` | `-2.356194490192345`（−135°） | **仅 HOLD(模式 3)**：驻守时固件内部按相对角旋转，主机只补轮系安装角。历史 −45° 见 [`pitfalls.md`](pitfalls.md) #1 |
 | `cruise_frame_yaw` | `1.5707963267948966`（+90°） | **仅 CRUISE(模式 4)**：`yaw = cruise_frame_yaw + 关节角`（fake 变换已转过一次云台角）。2026-11-21 回放标定，见 [`pitfalls.md`](pitfalls.md) #41 |
 | `sign_wz` | `1.0` | 自转符号；固件已单独处理 wz 取负，这里不要再翻 |
@@ -29,8 +30,8 @@
 | `command_timeout` | `0.25` s | 桥接层判断主机断流 |
 | `link_timeout` | `1.0` s | 上行断流告警阈值 |
 | `wheel_radius` | `0.075` m | 必须与固件 `MPS_to_RPM` 一致 |
-| `wheel_position_wrap_rad` | `0.3272` | 输出轴单圈角度，`2π/19.2032` |
-| `wheel_joint_signs` | `[-1, 1, 1, -1]` | 轮序 `[后 205, 右 206, 前 207, 左 208]` |
+| `wheel_position_wrap_rad` | `6.2831853` | 新固件 0x83 的 `position_rad` 是 3508 编码器角（0..2π），按 2π 解缠 |
+| `wheel_joint_signs` | `[1, 1, 1, 1]` | 2026-11-22 实车重测：轮序 `[BR, FR, FL, BL]`，四轮符号全 + |
 
 ### 1.3 固件侧
 
@@ -98,32 +99,38 @@ RViz 里该显示项为空是正常现象，不影响 GICP 与 Nav2。
 
 | 参数 | 当前值 | 说明 |
 |---|---|---|
-| `robot_radius` | `0.26` m | 实测车体半径（车边缘到圆心） |
+| `footprint` | `±0.273` 正方形（边长 0.546 m） | 2026-11-20 从正式模型网格实测（含 2 cm 余量）；**未使用 `robot_radius`** |
 | `intensity_voxel_layer.min_obstacle_intensity` | `0.1` | **低于此值的点直接丢弃**；`0.0` 会把地面杂点收进来糊死代价地图 |
 | `max_obstacle_intensity` | `2.0` | terrain 的 intensity 是高度差，超过视为无效 |
-| `min_obstacle_height` / `max_obstacle_height` | `0.15` / `0.50` | 障碍高度带；与 `pointcloud_to_laserscan` 同一组值，两头都把车体自身挡住 |
-| `use_footprint_filter` / `footprint_padding` | `true` / `0.09` m | 按足迹剔除近场自身点，`0.26 + 0.09 = 0.35` 等价原 `clearingDis` |
+| `min_obstacle_height` / `max_obstacle_height` | `0.0` / `2.0` | 体素层障碍高度带（2D 高度闸门在 `pointcloud_to_laserscan`：0.16/0.50，见 §2） |
+| `use_footprint_filter` / `footprint_padding` | `true` / `0.02` m | 按足迹剔除近场自身点；footprint 已含 2 cm 余量，不再额外加 0.09 |
 | local 来源 | `terrain_map`，5.0 m | 随母工程 |
 | global 来源 | `terrain_map_ext`，10.0 m | 随母工程 |
 | `obstacle_min_range` | `0.2` m | 车体附近的点不可靠 |
-| `inflation_layer` | `cost_scaling_factor: 3.0`，`inflation_radius: 1.04` | `1.04 = 0.26` 内切圈 `+ 3×0.26` 膨胀带，让 Theta* 在 2.3–4.3 m 走廊里有居中倾向；母工程的 0.7/4.0 在这里相当于没有梯度，见 §4.3 |
+| `inflation_layer` | `cost_scaling_factor: 4.0`，`inflation_radius: 0.70` | **⚠ 与 2026-10-24 定案（3.0 / 1.04）不一致**：2026-11-12 的 "轮速里程计融合" 提交把值改回 0.70/4.0 但注释没改（注释仍写 `0.26+3×0.26=1.04`）。需确认哪个是预期，见下方"待确认" |
 | 全局 `rolling_window` | `30 × 30` m | 地图较薄时覆盖大范围；母工程用整张静态图 |
+
+**待确认（2026-11-23 审查发现）**：`inflation_radius` / `cost_scaling_factor` 在
+2026-10-24 定案为 `1.04 / 3.0`（理由见 §4.3：0.26 内切圈 + 3×0.26 膨胀带，让 Theta* 在走廊居中），
+但 2026-11-12 的 `f0999fa`（提交信息是"轮速里程计融合"，与膨胀层无关）把两处都改成了 `0.70 / 4.0`，
+且原注释未动（注释仍按 `0.26+3×0.26=1.04` 推导）。**当前实际生效的是 0.70 / 4.0**。
+大概率是误改；恢复 `1.04/3.0` 会改变走廊居中/贴墙行为，属调参改动，**需单独批准并在实车上 A/B**。
 
 ### 4.2 规划与跟踪
 
 | 参数 | 当前值 | 说明 |
 |---|---|---|
 | `GridBased.plugin` | `nav2_theta_star_planner/ThetaStarPlanner` | 必须与插件 XML 的 `name` 完全一致 |
-| `allow_unknown` | `true` | 允许在未知区规划 |
+| `allow_unknown` | 未显式设置 | 由 Theta* 插件默认（true）生效；配置文件里没有这一项 |
 | `w_traversal_cost` | `10.0` | 越大越远离内切区 |
-| `FollowPath` 速度上限 | `0.9` m/s / `1.3` rad/s | 与底盘一致（`v_linear_±0.9`、`v_angular_±1.3`） |
-| `lookahead_dist` | `1.2` m（0.5–2.5） | 前瞻 |
-| `xy_goal_tolerance` / `yaw_goal_tolerance` | `0.2` m / `0.3` rad | 圆形车体半径 0.26 m，再大就会提前判定到达 |
-| `curvature_min` / `curvature_max` | `0.4` / `0.7` | 低于 min 不减速，高于 max 按 reduction_ratio 降速 |
-| `curvature_forward_dist` / `_backward_dist` | `1.2` / `0.6` m | 曲率估计窗口。0.7/0.3 会被规划抖动打穿、速度来回砸；加宽后降速连续（见 pitfalls #19） |
-| `reduction_ratio_at_high_curvature` | `0.5` | 高曲率降到半速。试过 0.75（更快但抖动回到原水平），已回退 |
-| `max_velocity_scaling_factor_rate` | `0.9` | 曲率降速的**恢复**速率上限；下行不受限（源码 `min(raw_pid, scaled)`），参数改不动 |
-| `velocity_smoother.max_velocity` | `[0.9, 0.6, 1.3]` | 与 `/cmd_vel` 限制一致，`scale_velocities: true` |
+| `FollowPath` 速度上限 | `1.4` m/s / `0.8` rad/s | `v_linear_±1.4`、`v_angular_±0.8`（2026-11-22 V1 定档） |
+| `lookahead_dist` | `2.0` m（**未用**） | 启用 `use_velocity_scaled_lookahead_dist` 后由 `实速×0.6` 决定，钳位 `[0.35, 1.0]`（`lookahead_time 0.6` / `min 0.35` / `max 1.0`） |
+| `xy_goal_tolerance` / `yaw_goal_tolerance` | `0.2` m / `6.28` rad | yaw 等于不限；**i15/i16 受此口径支配**（见 `execution_and_corner_tuning.md` §7.3） |
+| `curvature_min` / `curvature_max` | `0.3` / `0.7` | 低于 min 不减速，高于 max 按 reduction_ratio 降速 |
+| `curvature_forward_dist` / `_backward_dist` | `0.7` / `0.3` m | 曲率估计窗口，对齐母工程 |
+| `reduction_ratio_at_high_curvature` | `0.6` | PX2d：弯里少减（0.4→0.6），见 `execution_and_corner_tuning.md` §2 |
+| `max_velocity_scaling_factor_rate` | `1.5` | 曲率降速的**恢复**速率上限（0.9→1.5，出弯恢复快） |
+| `velocity_smoother.max_velocity` | `[1.4, 0.60, 0.8]` | 与 `/cmd_vel` 限制一致，`scale_velocities: true`；`max_accel [1.5,1.5,2.5]`（S2） |
 
 ### 4.3 膨胀层为什么是 1.04 / 3.0
 

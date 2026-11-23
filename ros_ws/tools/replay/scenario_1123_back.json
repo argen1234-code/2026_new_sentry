@@ -1,0 +1,29 @@
+{
+  "_comment": "baseline_1123_a return leg only. init = TF odom->base_footprint at recorded t=14.66 (3.821,-2.280,-0.832), i.e. where the real goal2 preempted. Goal sent at t=10.0 so the recorded world cloud has advanced and the return area is visible (leaves ~15 s for the 10.4 s leg). If the first 2 s show empty plans, move t to 14.0.",
+  "bag": "/home/gzu-prink/bags/baseline_1123_a",
+  "map": "/home/gzu-prink/2026_new_sentry/ros_ws/src/sentry_navigation/pb2025_nav_bringup/map/reality/lab_1121.yaml",
+  "map_odom": {
+    "x": -0.0832,
+    "y": -0.1144,
+    "z": -0.0122,
+    "yaw": 0.509
+  },
+  "map_odom_z_range": [
+    -0.0223,
+    -0.0025
+  ],
+  "init": {
+    "x": 3.821,
+    "y": -2.280,
+    "yaw": -0.832
+  },
+  "goals": [
+    {
+      "t": 10.0,
+      "x": -0.025,
+      "y": -0.175,
+      "yaw": 0.0
+    }
+  ],
+  "duration_s": 25.45
+}

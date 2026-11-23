@@ -47,7 +47,9 @@ private:
   void performRegistration();
   void publishTransform();
   void initialPoseCallback(const geometry_msgs::msg::PoseWithCovarianceStamped::SharedPtr msg);
-  void publishDiagnostics(double inlier_ratio, double correction_m, double correction_yaw);
+  void publishDiagnostics(
+    double inlier_ratio, double correction_m, double correction_yaw,
+    const small_gicp::RegistrationResult & result);
   bool computeObservationCoverage(double & coverage);
 
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr pcd_sub_;
@@ -83,6 +85,7 @@ private:
   double last_coverage_{1.0};
   double max_correction_trans_;
   double max_correction_yaw_;
+  bool observability_shadow_;
   int degraded_after_rejects_;
   bool have_accepted_{false};
   bool degraded_{false};

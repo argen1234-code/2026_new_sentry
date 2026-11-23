@@ -230,7 +230,8 @@ python3 tools/replay/sweep.py --variants B0,I1,I2 --scenario scenario_c.json \
 
 ## 六、判据与合格线
 
-调完不能只说"感觉顺了"，按下表给数：
+调完不能只说"感觉顺了"，按下表给数（**本节为回放台口径**；实车判据是
+`tools/nav_tune/nav_score.py` 的 19 项表，见 `execution_and_corner_tuning.md` §6，不可混用）：
 
 | 指标 | 合格线 | 出处 |
 |---|---|---|
@@ -242,6 +243,10 @@ python3 tools/replay/sweep.py --variants B0,I1,I2 --scenario scenario_c.json \
 | 停车 `longest_stop_s` / `stops_ge_05s` | 不劣于基线 | 同上 |
 | 最小间距 `min_clearance_m` | ≥ 0.15 m（实车按车体半径另算） | 安全 |
 | 碰撞 | 0 次 | 一票否决 |
+
+**"每个目标 SUCCEEDED"只代表进入 goal checker 容差**：本工程 `general_goal_checker` 为
+`xy_goal_tolerance: 0.2`、`yaw_goal_tolerance: 6.28`（等于不限），所以 SUCCEEDED
+不代表到点精度（实车终点类指标的口径见 `execution_and_corner_tuning.md` §7.3）。
 
 **时长在这个回放台上是伪指标。** `goal_schedule.py` 按**录包里的时刻**发目标
 （`t_origin + goal["t"]`），不等上一个目标结束，所以一次回放的总时长由时刻表决定，
@@ -272,9 +277,17 @@ for r in cmd[1:]:
 2026-10-30 实测对照（去重后 / 原始）：基线 1.27 / 1.91、max_accel 3.0 的变体 3.04 / 4.05。
 去重后与各变体自己设的 `max_accel` 对得上（矢量模长允许到单轴上限的 √2 倍），
 原始值则会凭空造出"超过底盘能力"的假警报。
+实车打分用的是 **0.1 s 等距网格**（`pitfalls.md` #50），与本节的逐帧去重是两套口径，不可混用。
 
-**目前还没有做过同配置重复跑的重复性实验**，所以低于 5% 的差异一律不算改善；
-任何结论至少要在两个场景（或实车）上复现一次。
+**5% 门槛只适用于回放台。实车已做过同配置重复实验（2026-11-23，S2 同配置多包）**：
+i3 在 0.50–0.63 m/s、i5 1.61–2.07、i6 0.059–0.100、i7 0.175–0.357 之间跳动
+（i6/i7 的相对抖动可达 ±70% / ±104%），且跟踪类指标与速度强相关（+0.54…+0.59）。所以：
+
+- **实车判定：同速度带对照 + 多包取中位，低于 20% 的差异不算改善**（见 `pitfalls.md` #56、
+  `execution_and_corner_tuning.md` §7.5）；
+- 任何结论至少要在两个场景（或实车）上复现一次；
+- 实车 19 项打分表（`tools/nav_tune/nav_score.py`）的阈值与口径见
+  `execution_and_corner_tuning.md` §6，**与本节回放台的合格线不是同一套，不可混用**。
 
 ---
 
@@ -354,7 +367,7 @@ pcl_statistical_outlier_removal /tmp/prior_5cm.pcd /tmp/prior_clean.pcd -mean_k 
 
 ---
 
-## 十、2026-10-30 定案：线速度提到 1.2 m/s
+## 十、2026-10-30 定案：线速度提到 1.2 m/s（历史定案，当前值见 `parameters.md`）
 
 场景 `scenario_c`（5 m 走廊往返，8 个目标，`plant=measured`，`crash_repro` 点云），
 同一张 `corridor_XXXX` 地图。基线 = 当时的 0.9 m/s + 现用 BT。
@@ -403,7 +416,7 @@ pcl_statistical_outlier_removal /tmp/prior_5cm.pcd /tmp/prior_clean.pcd -mean_k 
 
 ---
 
-## 十一、2026-11-13 定案：过弯横偏（曲率减速 + 前瞻，必须成对改）
+## 十一、2026-11-13 定案：过弯横偏（曲率减速 + 前瞻，必须成对改）（历史定案，当前值见 `parameters.md`）
 
 场景：`maps/corridor_1102`，去 `(4.643, 0.100)`、回 `(0.069, 0.077)`，
 `use_wheel_fusion:=true`、`alpha 0.2`、`wz_gain:=1.0`，实车逐轮录包。
@@ -459,7 +472,7 @@ pcl_statistical_outlier_removal /tmp/prior_5cm.pcd /tmp/prior_clean.pcd -mean_k 
 
 ---
 
-## 十二、2026-11-13 定案：速度天花板在桥接钳位，不在底盘
+## 十二、2026-11-13 定案：速度天花板在桥接钳位，不在底盘（历史定案；`frame_yaw` 机制已按 2026-11-21 的 CRUISE 标定更新，见 `parameters.md:16`）
 
 ### 现象与误导
 

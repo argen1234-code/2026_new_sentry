@@ -16,8 +16,10 @@
 
 #include <array>
 #include <cmath>
+#include <limits>
 #include <string>
 
+#include <Eigen/Eigenvalues>
 #include "pcl/common/transforms.h"
 #include "pcl_conversions/pcl_conversions.h"
 #include "small_gicp/pcl/pcl_registration.hpp"
@@ -57,6 +59,7 @@ SmallGicpRelocalizationNode::SmallGicpRelocalizationNode(const rclcpp::NodeOptio
   this->declare_parameter("min_source_points", 300);
   this->declare_parameter("max_correction_trans", 0.30);
   this->declare_parameter("max_correction_yaw", 0.20);
+  this->declare_parameter("observability_shadow", false);
   this->declare_parameter("degraded_after_rejects", 6);
   this->declare_parameter("reanchor_consistency_trans", 0.05);
   this->declare_parameter("reanchor_consistency_yaw", 0.03);
@@ -91,6 +94,7 @@ SmallGicpRelocalizationNode::SmallGicpRelocalizationNode(const rclcpp::NodeOptio
   this->get_parameter("min_source_points", min_source_points_);
   this->get_parameter("max_correction_trans", max_correction_trans_);
   this->get_parameter("max_correction_yaw", max_correction_yaw_);
+  this->get_parameter("observability_shadow", observability_shadow_);
   this->get_parameter("degraded_after_rejects", degraded_after_rejects_);
   this->get_parameter("reanchor_consistency_trans", reanchor_consistency_trans_);
   this->get_parameter("reanchor_consistency_yaw", reanchor_consistency_yaw_);
@@ -262,7 +266,7 @@ void SmallGicpRelocalizationNode::performRegistration()
         "手动初值校验失败（converged=%d, inlier=%.2f，要求 ≥%.2f），拒绝并保持原锚点",
         static_cast<int>(result.converged), inlier_ratio, min_inlier_ratio_recovery_);
     }
-    publishDiagnostics(inlier_ratio, 0.0, 0.0);
+    publishDiagnostics(inlier_ratio, 0.0, 0.0, result);
     accumulated_cloud_->clear();
     return;
   }
@@ -387,7 +391,7 @@ void SmallGicpRelocalizationNode::performRegistration()
   last_inlier_ratio_ = inlier_ratio;
   last_correction_m_ = correction_m;
   last_correction_yaw_ = correction_yaw;
-  publishDiagnostics(inlier_ratio, correction_m, correction_yaw);
+  publishDiagnostics(inlier_ratio, correction_m, correction_yaw, result);
 
   accumulated_cloud_->clear();
 }
@@ -508,7 +512,8 @@ bool SmallGicpRelocalizationNode::globalRelocalize()
 }
 
 void SmallGicpRelocalizationNode::publishDiagnostics(
-  double inlier_ratio, double correction_m, double correction_yaw)
+  double inlier_ratio, double correction_m, double correction_yaw,
+  const small_gicp::RegistrationResult & result)
 {
   diagnostic_msgs::msg::DiagnosticArray arr;
   arr.header.stamp = this->now();
@@ -538,6 +543,35 @@ void SmallGicpRelocalizationNode::publishDiagnostics(
   add("correction_yaw_rad", std::to_string(correction_yaw));
   add("consecutive_rejects", std::to_string(consecutive_rejects_));
   add("last_accept_age_s", std::to_string((this->now() - last_accept_time_).seconds()));
+  if (observability_shadow_) {
+    using Matrix6 = Eigen::Matrix<double, 6, 6>;
+    const Matrix6 hessian = 0.5 * (result.H + result.H.transpose());
+    const double rotation_scale = hessian.topLeftCorner<3, 3>().norm();
+    const double translation_scale = hessian.bottomRightCorner<3, 3>().norm();
+    add("shadow_converged", result.converged ? "true" : "false");
+    add("shadow_inliers", std::to_string(result.num_inliers));
+    add("shadow_gicp_error", std::to_string(result.error));
+    if (hessian.allFinite() && rotation_scale > 0.0 && translation_scale > 0.0) {
+      // small_gicp uses right perturbations ordered [rotation, translation].
+      // Scale each block isotropically so a weak axis is still visible.
+      Eigen::Matrix<double, 6, 1> scale;
+      scale.head<3>().setConstant(1.0 / std::sqrt(rotation_scale));
+      scale.tail<3>().setConstant(1.0 / std::sqrt(translation_scale));
+      const Matrix6 balanced = scale.asDiagonal() * hessian * scale.asDiagonal();
+      Eigen::SelfAdjointEigenSolver<Matrix6> solver(balanced, Eigen::EigenvaluesOnly);
+      if (solver.info() == Eigen::Success) {
+        const auto & eigenvalues = solver.eigenvalues();
+        const double tolerance =
+          64.0 * std::numeric_limits<double>::epsilon() * eigenvalues.cwiseAbs().maxCoeff();
+        if (eigenvalues[0] >= -tolerance && eigenvalues[5] > tolerance) {
+          add("shadow_numeric_rank", std::to_string((eigenvalues.array() > tolerance).count()));
+          add("shadow_min_eigen_ratio", std::to_string(eigenvalues[0] / eigenvalues[5]));
+          add("shadow_effective_rank_1e2",
+            std::to_string((eigenvalues.array() >= eigenvalues[5] / 100.0).count()));
+        }
+      }
+    }
+  }
 
   arr.status.push_back(st);
   diag_pub_->publish(arr);

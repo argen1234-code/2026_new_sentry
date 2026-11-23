@@ -786,13 +786,128 @@
 - **涉及文件**：`ros_ws/tools/nav_tune/nav_score.py`
 - **日期**：2026-11-23
 
-## 51. 固定位置的 "有指令不动" 卡顿（1.7–3.4 s，所有实车轮次）
+## 51. 固定位置的 "有指令不动" 卡顿（**已修订：doctor.py 误报，车本来在动**）
 
-- **现象**：基线、CB1、S2 的每一轮都在 (3.5–3.9, −0.2…−0.4) 或 (2.9,−1.4) 出现 1.7–3.4 s
+> **2026-11-23 修订**：原"系统性卡顿"结论作废。原因是 `doctor.py` 的判据漏了 `abs()`。
+> 补上后 6 个阶段 60 包全部 0 段。原记录保留在下方。
+
+- **原现象**：基线、CB1、S2 的每一轮在 (3.5–3.9, −0.2…−0.4) 或 (2.9,−1.4) 出现 1.7–3.4 s
   的"有指令但不动"（doctor WARN）；参数变化只改变时长，不消除。
-- **根因**：未定（候选：该处局部代价图偏高/幽灵致命格、底盘低速死区、路径贴近墙时的
-  碰撞检查）。属系统性短板，与单项参数无关。
-- **处置**：列为下一阶段首要排查项；实车 A/B 的用时/CV 会被它污染（S2 的两遍 CV 13.4% 主要
-  来自其中一遍 3.4 s 卡顿）。
-- **涉及文件**：待定（local_costmap 配置、`chassis_control.c` 死区、碰撞检查参数）
+- **真根因**：`tools/nav_tune/doctor.py` 的判据
+  `math.hypot(vx,vy) > 0.20 and o[4] < 0.05 and o[5] < 0.05` **缺 `abs()`**——
+  `vx`、`vy` 同时为负（本车返程等方向很常见）时条件成立，而车实际在动
+  （同一时刻 TF 速度 0.48–0.51 m/s、odom 窗口位置在变）。
+- **修正**：判据改为 `abs(o[4]) < 0.05 and abs(o[5]) < 0.05`（`doctor.py:118`）。
+- **涉及文件**：`ros_ws/tools/nav_tune/doctor.py`
+- **验证方式**：baseline/cb1/s2c 共 6 个阶段 60 包复跑，卡顿段全部为 0；原报的
+  1.7/1.9/2.3/3.4 s 全部消失。
+- **日期**：2026-11-23
+
+## 52. 抬 roll 后大 yaw 停在错误角度（**状态：未解决；2026-11-23 的修复已回滚**）
+
+> **2026-11-23 回滚**：本条根因（IMU/编码器累计角 1.6% 标度差）与修复**存疑**，已按用户要求烧回
+> 修复前的固件（与备份逐字节一致）。问题现象仍存在、根因未定案。下面的修复记录仅作历史参考。
+
+- **现象**：遥控抬 roll 后大 yaw 停偏（2026-11-23 实测关节 −80.5°，离朝前 81°），
+  前进方向与头朝向不符；断电/复位/重烧后消失，跑过导航（慢扫累计）后必再出现。
+- **根因**：`chassis_yaw = HWT906 连续 yaw − 编码器解缠角`。两者是两条独立累计器，
+  标度差 1.6%（25 s 慢扫：编码器 −4500.6° vs IMU +4575.4°，比值 0.984；两次 DAP 快照
+  间头转 75.6° 时 chassis_yaw 变 0.84°）。一轮导航累计约 72°、一天约 29 rad。
+  抬 roll 时跟随原点把该漂移值直接当世界角目标；GYRO 环用 `rad_format` 比误差，
+  318 圈被折叠成 0.4° → PID 认为到位，保持错姿态。
+- **修正**：两处 `chassis_yaw = rad_format(absolute − rad_format(relative))`；前馈差分
+  `rad_format(target − last)`。详见 [`gimbal_yaw_target.md`](gimbal_yaw_target.md)。
+- **涉及文件**：`stm32_ws/sentinel/User/APP/gimbal_task.c`、
+  `stm32_ws/sentinel/User/APP_Support/gimbal/gimbal_behaviour.c`
+- **验证方式**：烧录后先慢扫累计约 9700°，再抬 roll → `raw − FWD = −0.56°`（回朝前；
+  同累计量下旧固件偏 ~155° 量级）；导航态慢扫 −177.8 vs −177.7 °/s（新旧一致）；
+  DAP 抓取 `gimbal_control` 快照对照（`~/bags/r61_diag/`）。
+- **日期**：2026-11-23
+
+## 53. 锚点门槛参考点过时，正常摆放被判超差废轮
+
+- **现象**：阶段 61 第一轮起栈后 `start pose dev 0.27 m → initialpose 后 0.24 m →
+  ANCHOR STILL OFF -> ABORT`，车没动、本轮作废。
+- **根因**：脚本的参考点 `(0.03, −0.23)` 与所有历史成功起点（实测约 `(−0.05, −0.05)`）
+  相差 0.19–0.24 m，正常摆放永远擦线/超差。
+- **修正**：参考点改为 `(−0.05, −0.05)`，阈值仍 0.20 m（仍能拦住 1.3 m 级真错位）。
+- **涉及文件**：`ros_ws/tools/nav_tune/nav_round.sh`（原 `/tmp` 脚本已废弃）
+- **验证方式**：baseline/cb1/s2c 三包首帧对参考点偏差 ≤0.056 m；新脚本两轮实车
+  `dev 0.01–0.04 m` 直接通过。
+- **日期**：2026-11-23
+
+## 54. 录包 TF 稀疏（2.9 / 1.7 Hz），轨迹类指标算出伪值
+
+- **现象**：`s2c_1123_b` 的 `/tf` 只录到 61 帧/25 s（2.9 Hz），i7 算出 2.85 m 伪横偏；
+  `r61_base2_b` 216 帧/125 s（1.7 Hz），整包不可用。
+- **根因**：录包期间 `/tf` 丢帧（CPU/写盘压力），录制结束没人检查，分析时才发现。
+- **修正**：每轮录完检查 **TF odom→base ≥10 Hz 且 ≥200 帧**，不达标判该包不可用；
+  已写进 `nav_round.sh` 的 TF gate（返回码非 0）。
+- **涉及文件**：`ros_ws/tools/nav_tune/nav_round.sh`
+- **验证方式**：`r61_base_a/b` 552/526 帧、20.0 Hz 通过；`r61_base2_b` 被 gate 判不可用。
+- **补充（2026-11-23）**：该现象多发于**每次起栈的第一遍（a 包）**：`r62_p2b_B_a` 2.8 Hz、
+  `r62_p3_B_a` 6.4 Hz，而同次起栈的 b 包均 20 Hz。处置：同一配置下**至少保留一包可用**，
+  不足则重跑该配置。
+- **日期**：2026-11-23
+
+## 55. bt_navigator goal 响应超时 → 目标没进 BT，车"不回来"
+
+- **现象**：脚本发回程目标后车停在远点不动；日志
+  `bt_navigator.rclcpp_action: Failed to send goal response ... (timeout)`，
+  之后无 `Received a goal`；脚本这边看起来"发过了"。
+- **根因**：`ros2 action send_goal ... | tail` 的客户端未及时消费服务端响应，服务端发响应
+  超时；目标没有进入行为树，车自然不动。
+- **修正**：改用 `tools/nav_tune/send_goal.py`（rclpy 客户端）：goal 响应超时判定"未送达"
+  并**安全重发**（服务端日志无 `Received a goal`，不会产生重复目标）；goal 已接受但结果
+  超时则**不重发**，避免重复执行。
+- **涉及文件**：`ros_ws/tools/nav_tune/send_goal.py`、`nav_round.sh`
+- **补充（2026-11-23）**：客户端原来的 `SEND_TIMEOUT=30 s` 会在响应丢失时**白等 30 s** 才重发
+  （实测起栈→首目标被拖到 51 s）；已降为 **8 s**（响应正常 ~0.1–1 s）。另加 **ABORTED 后
+  6 s 安全重试一次**（目标已结束，不产生重复；用于幽灵致命格导致的规划中止）。
+- **验证方式**：修复后起栈→首目标 16 s；`Failed to send goal response` 出现 0 次时直接通过。
+- **日期**：2026-11-23
+
+## 56. 导航参数 A/B 被"速度正反馈"污染（同参数轮间 i3 0.50–0.63 m/s）
+
+- **现象**：同参数（S2）、同路线，一天的实车轮次里 i3 在 0.50–0.63 m/s 间跳、指令峰 0.75–1.34 m/s；
+  i5/i6/i7 跟着速度变，参数 A/B 的差异被淹没（R1/R2 直接看原始分都会误判）。
+- **根因**：`pb_omni_pid_pursuit_controller` 的前瞻 `clamp(实速×0.6, 0.35, 1.0)`，线速度输出 ∝ 前瞻
+  → 正反馈：起跑初值不同即锁定不同速度档。实测速度链（`r61_s2diag`）：控制器输出 ≈ `/cmd_vel`
+  （smoother 非瓶颈）、里程计 twist = 位姿差分（LIO 速度可信）→ 差异来自控制器自身。
+  相关系数：速度–i5 +0.59、速度–i6 +0.54、速度–i7 +0.39。
+- **处置**：参数 A/B 一律**按同速度带对照**（阶段 61 的 R1/R2 均据此否决）；报告里同时给用时代价。
+  要彻底消除需固定前瞻或统一限速，属新机制，需单独评估。
+- **涉及文件**：`ros_ws/src/sentry_navigation/pb_omni_pid_pursuit_controller/src/omni_pid_pursuit_controller.cpp`
+  （`getLookAheadDistance` / `applyCurvatureLimitation`）
+- **验证方式**：8 个实车包的速度链三段对比 + 相关分析；`docs/execution_and_corner_tuning.md` §7.5
+- **日期**：2026-11-23
+
+## 57. 起栈后底盘自己转一个角度（auto_nav_ready 的 FOLLOW 中间态）
+
+- **现象**：每次起栈、roll 抬起后，底盘会在 1 s 内转一个角度（大小随头部/底盘夹角变化）。
+- **根因**：`cmd_vel_to_unified._nav_ready_step()` 抬 roll 后先设 `host_mode = FOLLOW`、等
+  `ready_buffer_s = 1.0 s` 再切 `CRUISE`。固件把 **FOLLOW + roll 抬起** 映射为
+  `CHASSIS_FOLLOW_GIMBAL_YAW`（`chassis_behaviour.c:76-80`），这 1 s 内底盘跟随环把底盘转到与
+  头部对齐；切 CRUISE 后航向纠偏被强制关闭，角度就保留下来。
+- **影响**：破坏实车 A/B 的"固定初始朝向"；修复前（yaw 漂移 bug 在时）会转几十度。
+- **处置**：曾试把中间态改 `HOST_MODE_STOP`（底盘 NO_MOVE）并验证起栈不转，但按用户要求
+  **已回滚为 FOLLOW**（2026-11-23，固件问题未解决前不改起栈流程）。后续若要改，改这一行即可。
+- **涉及文件**：`ros_ws/src/sentry_hardware/usb_bridge/usb_bridge/cmd_vel_to_unified.py`
+- **验证方式**：起栈瞬间 `/chassis/state` 的 wz / TF base yaw 前后对比
+- **日期**：2026-11-23
+
+## 58. 起栈时定位无法收敛：修正量 0.35 m 被各向同性门限拒 → 全局重定位锚错
+
+- **现象**：起栈后锚点门槛轮询 40 s 不收敛（TF `map→base` 在 1.4–1.8 m 间跳），偶尔 TF 直接消失；
+  手动初值其实通过了（inlier 0.91），但后续跟踪的修正 ~0.35 m、inlier 0.95–0.97 却 `converged=0`，
+  被 `max_correction_trans 0.30` 拒绝，连续 6 次进 DEGRADED，之后全局重定位在重复走廊里**锚到
+  1.5 m 外的相似位置**。传感器与 LIO 健康（点云 20 Hz、TF 105 Hz、静止时 LIO 漂 ~0.003 m/s）。
+- **根因**：验收是**各向同性**的——走廊纵向的偏差属弱观测方向，修正量大不代表配准错；一刀切
+  拒绝反而触发更坏的全局重定位。参考东北大学 TDT：白化后**弱方向不限/强方向才限**，初始化要求
+  **位移 ≥3 m** 才可信，重定位用 Scan Context 描述子而非均匀网格初值。
+- **处置（进行中）**：见 `docs/localization_robustness_plan.md`（P0 回放台、P1 observability shadow
+  已由另一路 agent 落地，编译通过）；导航 A/B 侧用锚点门槛 + 重试兜底。
+- **涉及文件**：`ros_ws/src/sentry_localization/small_gicp_relocalization/`、
+  `sentry_localization_bringup/config/small_gicp.yaml`、`ros_ws/tools/loc/`
+- **验证方式**：定位回放台场景 S1（静止起点）复现 + `loc_scorecard.py` 指标对比
 - **日期**：2026-11-23
