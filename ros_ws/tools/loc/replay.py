@@ -181,8 +181,35 @@ def replay(case, output):
                                     "--topics", *inputs[:-1], "--remap",
                                     f"/tf:={RECORDED_TF}"])
             began = time.monotonic()
+            # 阶段65：可选的手动初值（/initialpose 消息），用于验证"手动锚点 + 启动保持"路径。
+            # case["manual_init"] = [x, y, yaw]；播放 3 s 后发一次（连发 5 帧确保送达）。
+            manual = case.get("manual_init")
+            manual_pub = None
+            manual_at = began + 8.0
+            if manual:
+                from geometry_msgs.msg import PoseWithCovarianceStamped
+                manual_pub = node.create_publisher(PoseWithCovarianceStamped, "/initialpose", 10)
             while player.poll() is None:
                 check_processes()
+                if manual_pub is not None and time.monotonic() >= manual_at:
+                    import math as _m
+                    msg = PoseWithCovarianceStamped()
+                    msg.header.frame_id = "map"
+                    msg.header.stamp = node.get_clock().now().to_msg()
+                    msg.pose.pose.position.x = float(manual[0])
+                    msg.pose.pose.position.y = float(manual[1])
+                    yaw = float(manual[2]) if len(manual) > 2 else 0.0
+                    msg.pose.pose.orientation.z = _m.sin(yaw / 2.0)
+                    msg.pose.pose.orientation.w = _m.cos(yaw / 2.0)
+                    msg.pose.covariance[0] = 0.25
+                    msg.pose.covariance[7] = 0.25
+                    msg.pose.covariance[35] = 0.07
+                    for _ in range(5):
+                        manual_pub.publish(msg)
+                        rclpy.spin_once(node, timeout_sec=0.02)
+                        time.sleep(0.06)
+                    manual_pub = None
+                    print(f"[replay] 已发送手动初值 {manual}", flush=True)
                 if time.monotonic() - began > 900:
                     raise TimeoutError("Replay exceeded 900 seconds")
                 rclpy.spin_once(node, timeout_sec=0.1)
@@ -194,18 +221,19 @@ def replay(case, output):
 
     subprocess.run([sys.executable, str(WS / "tools/nav_tune/loc_scorecard.py"),
                     str(output / "bag"), "--json", str(output / "score.json"),
-                    "--reference-bag", str(bag)], check=True)
+                    "--input-bag", str(bag), "--reference-bag", str(bag)], check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--scenarios", type=Path, default=Path(__file__).with_name("scenarios.json"))
     parser.add_argument("--observability-shadow", action="store_true")
     parser.add_argument("--backend-only", action="store_true",
                         help="Reuse the recorded registered scan and odom-to-base TF")
     args = parser.parse_args()
-    cases = json.loads(Path(__file__).with_name("scenarios.json").read_text())
+    cases = json.loads(args.scenarios.read_text())
     if args.scenario not in cases:
         parser.error(f"Choose one of {', '.join(cases)}")
     namespace = ",".join(os.readlink(f"/proc/self/ns/{name}") for name in ("net", "mnt"))

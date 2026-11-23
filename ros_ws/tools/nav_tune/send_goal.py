@@ -14,6 +14,7 @@
   （可能是被别的目标抢占）。
 """
 import argparse
+import math
 import sys
 import time
 
@@ -22,7 +23,7 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from nav2_msgs.action import NavigateToPose
 
-SEND_TIMEOUT = 8.0    # 等 goal 响应（实测响应 ~0.1-1 s；30 s 会把 #55 的超时白等 30 s）
+SEND_TIMEOUT = 3.0    # 等 goal 响应（正常 <1 s；丢了就立即重发，实测可省 ~8 s）
 RETRY_WAIT = 3.0      # 未送达时，重发前等待
 ABORT_WAIT = 6.0      # ABORTED 后，重试前等待（让幽灵格/规划状态恢复）
 
@@ -77,6 +78,9 @@ def main():
     ap.add_argument("x", type=float)
     ap.add_argument("y", type=float)
     ap.add_argument("--frame", default="map")
+    # 终点朝向（rad）。默认 0（兼容旧调用）。打分项 i16 以 /goal_pose 的朝向为准，
+    # 若目标点落在走廊里而朝向给 0，i16 会把「走廊方向 vs 0」的差算成误差（2026-11-24）。
+    ap.add_argument("--yaw", type=float, default=0.0, help="goal orientation yaw (rad)")
     ap.add_argument("--timeout", type=float, default=120.0, help="等结果超时")
     ap.add_argument("--retries", type=int, default=1, help="目标未送达时的重发次数")
     ap.add_argument("--retry-abort", type=int, default=1, help="ABORTED 后的重试次数")
@@ -94,7 +98,8 @@ def main():
     goal.pose.header.stamp = node.get_clock().now().to_msg()
     goal.pose.pose.position.x = args.x
     goal.pose.pose.position.y = args.y
-    goal.pose.pose.orientation.w = 1.0
+    goal.pose.pose.orientation.z = math.sin(args.yaw / 2.0)
+    goal.pose.pose.orientation.w = math.cos(args.yaw / 2.0)
 
     abort_left = args.retry_abort
     while True:

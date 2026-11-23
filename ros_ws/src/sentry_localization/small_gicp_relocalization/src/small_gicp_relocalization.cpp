@@ -59,6 +59,14 @@ SmallGicpRelocalizationNode::SmallGicpRelocalizationNode(const rclcpp::NodeOptio
   this->declare_parameter("min_source_points", 300);
   this->declare_parameter("max_correction_trans", 0.30);
   this->declare_parameter("max_correction_yaw", 0.20);
+  // 启动保持（阶段65，借鉴东北大学 z-localization 的初始化原则）：走廊沿轴弱可观，
+  // 手动锚点后的一小段行程内只接受小修正，防止起跑沿走廊滑位。
+  this->declare_parameter("startup_hold_dist", 1.5);
+  this->declare_parameter("startup_hold_time", 8.0);
+  this->declare_parameter("startup_hold_max_trans", 0.12);
+  this->declare_parameter("startup_hold_max_yaw", 0.08);
+  this->declare_parameter("init_max_shift", 0.60);
+  this->declare_parameter("init_max_shift_yaw", 0.25);
   this->declare_parameter("observability_shadow", false);
   this->declare_parameter("degraded_after_rejects", 6);
   this->declare_parameter("reanchor_consistency_trans", 0.05);
@@ -94,6 +102,12 @@ SmallGicpRelocalizationNode::SmallGicpRelocalizationNode(const rclcpp::NodeOptio
   this->get_parameter("min_source_points", min_source_points_);
   this->get_parameter("max_correction_trans", max_correction_trans_);
   this->get_parameter("max_correction_yaw", max_correction_yaw_);
+  this->get_parameter("startup_hold_dist", startup_hold_dist_);
+  this->get_parameter("startup_hold_time", startup_hold_time_);
+  this->get_parameter("startup_hold_max_trans", startup_hold_max_trans_);
+  this->get_parameter("startup_hold_max_yaw", startup_hold_max_yaw_);
+  this->get_parameter("init_max_shift", init_max_shift_);
+  this->get_parameter("init_max_shift_yaw", init_max_shift_yaw_);
   this->get_parameter("observability_shadow", observability_shadow_);
   this->get_parameter("degraded_after_rejects", degraded_after_rejects_);
   this->get_parameter("reanchor_consistency_trans", reanchor_consistency_trans_);
@@ -247,8 +261,22 @@ void SmallGicpRelocalizationNode::performRegistration()
   // ---- 手动初值（/initialpose）校验：不通过则保持原锚点 ----
   if (have_pending_init_) {
     have_pending_init_ = false;
-    if (result.converged && inlier_ratio >= min_inlier_ratio_recovery_) {
-      result_t_ = previous_result_t_ = result.T_target_source;
+    // 阶段65：与连续跟踪路径一致（converged 或 inlier 达标即接受）。
+    // 2026-11-24 实测：手动初值能给出 inlier=0.93 但 converged=0，旧条件把它拒掉，
+    // 错锚点因此留在原地、起跑锚点门槛永远不过。对齐北极熊=不看 converged。
+    // 但仅看 inlier 不够：初值只作种子，注册可能滑到 0.7–1.7 m 外的局部极小（回放 S5b 实测），
+    // 一旦把它接受成锚点，后续指向真值的修正会被 0.30 m 闸门全拒、进 DEGRADED。
+    // 因此再加一条"注册结果必须贴近给定初值"的完整位姿验收（东北大学初始化原则）。
+    const Eigen::Isometry3d d_init = pending_init_t_.inverse() * result.T_target_source;
+    const double init_shift = d_init.translation().norm();
+    const double init_shift_yaw =
+      std::fabs(std::atan2(d_init.rotation()(1, 0), d_init.rotation()(0, 0)));
+    const bool init_close = init_shift <= init_max_shift_ && init_shift_yaw <= init_max_shift_yaw_;
+    if ((result.converged || inlier_ratio >= min_inlier_ratio_recovery_) && init_close) {
+      // 走廊启动弱可观：配准结果不可靠（实车实测正确初值也被拉偏 0.41 m / 0.22 rad），
+      // 因此锚点取"用户给的位姿"（startup hint），配准只用于合理性判定；
+      // 真正把关的是锚点门槛（位置 ≤0.20 m 且朝向 ≤0.20 rad）。
+      result_t_ = previous_result_t_ = pending_init_t_;
       have_accepted_ = true;
       captureTrustedPose();
       degraded_ = false;
@@ -258,13 +286,27 @@ void SmallGicpRelocalizationNode::performRegistration()
       relaxed_stable_ = 0;
       relocalize_attempted_ = false;
       last_accept_time_ = this->now();
+      // 启动保持：以手动锚点的 odom 位置为基准，走出 hold_dist 或超时前只接受小修正
+      startup_hold_active_ = true;
+      startup_hold_t0_ = this->now();
+      try {
+        const auto tf_h = tf_buffer_->lookupTransform(
+          odom_frame_, base_frame_, tf2::TimePointZero, tf2::durationFromSec(0.05));
+        startup_hold_odom_ << tf_h.transform.translation.x, tf_h.transform.translation.y;
+      } catch (const tf2::TransformException &) {
+        startup_hold_odom_.setZero();
+      }
       RCLCPP_WARN(
-        this->get_logger(), "手动初值校验通过（inlier=%.2f），接受为新锚点", inlier_ratio);
+        this->get_logger(),
+        "手动初值校验通过（inlier=%.2f，配准偏离 %.2f m / %.2f rad），锚点取用户位姿；启动保持开启（%.1f m / %.1f s 内只接受 ≤%.2f m）",
+        inlier_ratio, init_shift, init_shift_yaw, startup_hold_dist_, startup_hold_time_, startup_hold_max_trans_);
     } else {
       RCLCPP_ERROR(
         this->get_logger(),
-        "手动初值校验失败（converged=%d, inlier=%.2f，要求 ≥%.2f），拒绝并保持原锚点",
-        static_cast<int>(result.converged), inlier_ratio, min_inlier_ratio_recovery_);
+        "手动初值校验失败（converged=%d, inlier=%.2f，要求 ≥%.2f；注册偏离初值 %.2f m / %.2f rad，"
+        "要求 ≤%.2f / %.2f），拒绝并保持原锚点",
+        static_cast<int>(result.converged), inlier_ratio, min_inlier_ratio_recovery_,
+        init_shift, init_shift_yaw, init_max_shift_, init_max_shift_yaw_);
     }
     publishDiagnostics(inlier_ratio, 0.0, 0.0, result);
     accumulated_cloud_->clear();
@@ -277,12 +319,40 @@ void SmallGicpRelocalizationNode::performRegistration()
   const double correction_yaw =
     std::fabs(std::atan2(delta.rotation()(1, 0), delta.rotation()(0, 0)));
 
+  // 启动保持：检查是否该结束（走出 startup_hold_dist 或超时）
+  if (startup_hold_active_) {
+    bool end_hold = false;
+    try {
+      const auto tf_h = tf_buffer_->lookupTransform(
+        odom_frame_, base_frame_, tf2::TimePointZero, tf2::durationFromSec(0.05));
+      const double ddx = tf_h.transform.translation.x - startup_hold_odom_.x();
+      const double ddy = tf_h.transform.translation.y - startup_hold_odom_.y();
+      if (std::hypot(ddx, ddy) >= startup_hold_dist_) {
+        end_hold = true;
+      }
+    } catch (const tf2::TransformException &) {
+    }
+    if ((this->now() - startup_hold_t0_).seconds() >= startup_hold_time_) {
+      end_hold = true;
+    }
+    if (end_hold) {
+      startup_hold_active_ = false;
+      RCLCPP_WARN(
+        this->get_logger(), "启动保持结束，恢复常规配准接受（已走出弱可观区）");
+    }
+  }
+
   // 高 inlier 时可以接受未"形式收敛"的结果（GICP 迭代到上限但匹配已很好）
   const bool converged_ok = result.converged || inlier_ratio >= min_inlier_ratio_recovery_;
   bool accepted = converged_ok && inlier_ratio >= min_inlier_ratio_;
   if (
     accepted && have_accepted_ &&
     (correction_m > max_correction_trans_ || correction_yaw > max_correction_yaw_)) {
+    accepted = false;
+  }
+  // 启动保持期间：大修正（沿走廊滑位）一律不接受
+  if (accepted && startup_hold_active_ &&
+    (correction_m > startup_hold_max_trans_ || correction_yaw > startup_hold_max_yaw_)) {
     accepted = false;
   }
 
@@ -314,7 +384,9 @@ void SmallGicpRelocalizationNode::performRegistration()
       relaxed_close = dtrans <= reanchor_relaxed_trans_ && dyaw <= reanchor_relaxed_yaw_;
     }
     // 恢复门限：inlier 必须达到强门限，且偏航变化受限（T2 中 1.2 m / 38° 的错误匹配就是靠这条拒绝）
-    const bool usable_recovery = result.converged && inlier_ratio >= min_inlier_ratio_recovery_ &&
+    // 启动保持期间禁止"判为真实位移"式重锚，否则滑位会被当成真位移固定下来
+    const bool usable_recovery = !startup_hold_active_ && result.converged &&
+                                 inlier_ratio >= min_inlier_ratio_recovery_ &&
                                  correction_yaw <= max_correction_yaw_;
     const bool relaxed_enabled = reanchor_relaxed_after_ > 0;
     if (usable_recovery && strict_close) {
@@ -687,11 +759,34 @@ void SmallGicpRelocalizationNode::initialPoseCallback(
                                  .toRotationMatrix();
 
   try {
+    // 阶段65 修正（2026-11-24，回放 S6d 诊断实锤）：原来用 robot_base_frame_=gimbal_yaw 合成，
+    // 而 gimbal_yaw 挂在 gimbal_big_yaw（慢扫时以 3.14 rad/s 旋转）之下——
+    // 诊断实测 T_gimbal_yaw→odom 的 yaw = −94.55°→−97.56°，把手动初值直接拧了约 95°，
+    // 配准因此稳定滑到 1.2–1.7 m 外（实车即"起跑锚点滑位"）。
+    // 手动初值是底盘位姿，必须用时间不变的 base_frame_（base_footprint）合成：
+    // T_map_odom = T_map_base_footprint · T_base_footprint_odom。
     auto transform =
-      tf_buffer_->lookupTransform(robot_base_frame_, current_scan_frame_id_, tf2::TimePointZero);
+      tf_buffer_->lookupTransform(base_frame_, odom_frame_, tf2::TimePointZero);
     Eigen::Isometry3d robot_base_to_odom = tf2::transformToEigen(transform.transform);
     Eigen::Isometry3d map_to_odom = map_to_robot_base * robot_base_to_odom;
 
+    // 诊断（阶段65）：打印合成链路，定位"手动初值稳定偏离 1.2 m"的问题
+    {
+      const auto &tm = map_to_robot_base.translation();
+      const auto &tb = robot_base_to_odom.translation();
+      const auto &to = map_to_odom.translation();
+      const double ym = std::atan2(map_to_robot_base.linear()(1, 0), map_to_robot_base.linear()(0, 0));
+      const double yb = std::atan2(robot_base_to_odom.linear()(1, 0), robot_base_to_odom.linear()(0, 0));
+      const double yo = std::atan2(map_to_odom.linear()(1, 0), map_to_odom.linear()(0, 0));
+      const double yc = std::atan2(result_t_.linear()(1, 0), result_t_.linear()(0, 0));
+      RCLCPP_INFO(
+        this->get_logger(),
+        "初值合成：T_map_base=(%.2f,%.2f,%.2f°) T_base_odom=(%.2f,%.2f,%.2f°) → seed T_map_odom=(%.2f,%.2f,%.2f°)；"
+        "当前 T_map_odom=(%.2f,%.2f,%.2f°)",
+        tm.x(), tm.y(), ym * 57.2958, tb.x(), tb.y(), yb * 57.2958,
+        to.x(), to.y(), yo * 57.2958, result_t_.translation().x(), result_t_.translation().y(),
+        yc * 57.2958);
+    }
     // 不直接接受：交给下一次配准校验（inlier ≥ min_inlier_ratio_recovery 才采纳）
     pending_init_t_ = map_to_odom;
     have_pending_init_ = true;
@@ -701,7 +796,7 @@ void SmallGicpRelocalizationNode::initialPoseCallback(
   } catch (tf2::TransformException & ex) {
     RCLCPP_WARN(
       this->get_logger(), "Could not transform initial pose from %s to %s: %s",
-      robot_base_frame_.c_str(), current_scan_frame_id_.c_str(), ex.what());
+      base_frame_.c_str(), current_scan_frame_id_.c_str(), ex.what());
   }
 }
 

@@ -85,6 +85,21 @@ private:
   double last_coverage_{1.0};
   double max_correction_trans_;
   double max_correction_yaw_;
+  // 启动保持（阶段65，借鉴东北大学 z-localization 的"初始化要求完整位姿"思路）：
+  // 走廊里沿走廊方向是弱可观方向，单次 GICP 会以高 inlier 滑移 0.5–2.7 m。
+  // 收了手动初值后，在走出 startup_hold_dist 或超过 startup_hold_time 之前，
+  // 只接受 ≤(startup_hold_max_trans, startup_hold_max_yaw) 的小修正，防止起跑滑位。
+  double startup_hold_dist_{1.5};
+  double startup_hold_time_{8.0};
+  double startup_hold_max_trans_{0.12};
+  double startup_hold_max_yaw_{0.08};
+  // 手动初值验收（阶段65，借鉴东北大学"初始化要求完整位姿通过验收"）：
+  // 初值只作 GICP 种子，若注册结果离初值太远（局部极小/走廊歧义），不接受为新锚点。
+  double init_max_shift_{0.30};
+  double init_max_shift_yaw_{0.15};
+  bool startup_hold_active_{false};
+  rclcpp::Time startup_hold_t0_;
+  Eigen::Vector2d startup_hold_odom_{Eigen::Vector2d::Zero()};
   bool observability_shadow_;
   int degraded_after_rejects_;
   bool have_accepted_{false};

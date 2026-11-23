@@ -42,6 +42,7 @@ import bisect
 import json
 import math
 import os
+import sys
 from collections import deque
 
 import numpy as np
@@ -58,7 +59,11 @@ ITEMS = [
     (2, "单位路径耗时", 8.0, 12.0, "down", 8, "live"),
     (3, "平均速度", 0.12, 0.06, "up", 6, "live"),
     (4, "最大速度", 0.14, 0.08, "up", 4, "command"),
-    (5, "过弯平滑 P95|dω/dt|", 1.0, 3.0, "down", 9, "command"),
+    # 2026-11-24：实车 CRUISE(4) 下底盘只平移、不做航向控制（固件 chassis_control.c
+    # 在 CRUISE 直接 return 0），Nav2 的 ω 被 cmd_vel_to_unified 覆盖为云台慢扫转速、
+    # 到不了底盘（录包 /unified_cmd.wz 全程恒为 3.14 rad/s）。因此 item5 是"指令层死信号"，
+    # 权重置 0（N/A），改用 item20 的实车横向加速度衡量过弯。
+    (5, "过弯平滑 P95|dω/dt|（空转，N/A）", 1.0, 3.0, "down", 0, "command"),
     (6, "横向误差 RMS", 0.03, 0.10, "down", 8, "plan"),
     (7, "最大横向误差", 0.06, 0.15, "down", 4, "plan"),
     (8, "定位漂移率", 5.0, 15.0, "down", 6, "live"),
@@ -73,6 +78,10 @@ ITEMS = [
     (17, "重复性 CV", 5.0, 15.0, "down", 4, "live"),
     (18, "鲁棒性成功率", 1.00, 0.50, "up", 2, "live"),
     (19, "频率/CPU 回归", 100.0, 0.0, "up", 2, "both"),
+    # 2026-11-24 新增：过弯段速度 p50（弯区 = --route 参考包行驶轨迹上曲率 >0.5 的
+    # 固定地图区域，与当前 plan 无关，避免"路径被平滑后曲率下降把指标做小"的假象）。
+    # 弯区同一距离下速度越高 ⇔ 过弯用时越短。R0 实测 0.60 m/s。
+    (20, "过弯段速度 p50", 0.70, 0.45, "up", 9, "live"),
 ]
 TOPICS = ["/tf", "/tf_static", "/plan", "/cmd_vel",
           "/global_costmap/costmap", "/goal_pose"]
@@ -208,10 +217,27 @@ def compute(d):
         dh = np.abs(wrap(np.diff(hh)))
         k = np.concatenate([[0.0], dh / (0.5 * (dd[:-1] + dd[1:])), [0.0]])
         masks.append(np.convolve(k, np.ones(3) / 3.0, mode="same") > 0.5)
+    # 轨迹速度/方向（0.3 s 尾窗），用于 plan 无关的横向加速度 item20
+    bt = [b[0] for b in base]
+    spd = [None] * len(base)
+    psi = [None] * len(base)
+    for idx, (tt, _x, _y, _yw) in enumerate(base):
+        lo = bisect.bisect_left(bt, tt - 0.3)
+        hi = bisect.bisect_right(bt, tt)
+        if hi - lo < 2:
+            continue
+        dtw = base[hi - 1][0] - base[lo][0]
+        if dtw <= 1e-3:
+            continue
+        dxw = base[hi - 1][1] - base[lo][1]
+        dyw = base[hi - 1][2] - base[lo][2]
+        spd[idx] = math.hypot(dxw, dyw) / dtw
+        psi[idx] = math.atan2(dyw, dxw)
+
     # cross-track + corners
-    cross, jerk = [], []
+    cross, jerk, alat = [], [], []
     cmds_t = [c[0] for c in cmds]
-    for tt, x, y, yaw in base:
+    for idx, (tt, x, y, yaw) in enumerate(base):
         sp_lo = bisect.bisect_left([b[0] for b in base], tt - 0.3)
         sp_hi = bisect.bisect_right([b[0] for b in base], tt)
         if sp_hi - sp_lo < 2:
@@ -223,6 +249,14 @@ def compute(d):
                            base[sp_hi - 1][2] - base[sp_lo][2]) / dt
         if speed < 0.05:
             continue
+        # 横向加速度 a_lat = v · |dψ/dt|（0.4 s 差商，plan 无关，改造后仍可比）
+        j0 = bisect.bisect_left(bt, tt - 0.4)
+        if (spd[idx] is not None and spd[j0] is not None and psi[idx] is not None
+                and psi[j0] is not None):
+            dtl = bt[idx] - bt[j0]
+            if dtl > 0.2:
+                alat.append(0.5 * (spd[idx] + spd[j0])
+                            * abs(wrap(psi[idx] - psi[j0])) / dtl)
         i = bisect.bisect_right(pt, tt) - 1
         if i < 0:
             continue
@@ -241,7 +275,10 @@ def compute(d):
         cross = np.array(cross)
         out["item6"] = float(np.sqrt(np.mean(cross ** 2)))
         out["item7"] = float(cross.max())
-    out["item5"] = corner_p95(jerk)
+    out["item5"] = None        # 空转指标，见 ITEMS 注释
+    out["_p95_dwdt"] = corner_p95(jerk)
+    if alat:
+        out["_alat_p95"] = float(np.percentile(alat, 95))
     # localization drift / jumps
     if mo:
         mxy = np.array([[m[1], m[2]] for m in mo])
@@ -362,12 +399,21 @@ def status_of(s):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bags", nargs="+", required=True)
+    ap.add_argument("--route", default=None,
+                    help="参考包：弯区间固定取自它的 plan（默认取第一个包）")
     ap.add_argument("--json", default=None, help="write the markdown here too")
     args = ap.parse_args()
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import segment_time as ST   # 弧长投影法过弯秒表（弯区间固定取自参考包）
+    route_d = load(os.path.expanduser(args.route or args.bags[0]))
     per = []
     for b in args.bags:
         d = load(os.path.expanduser(b))
         m = compute(d)
+        cm = ST.corner_metrics(route_d, d)
+        m["item20"] = cm["corner_speed_p50"]
+        m["_corner_time"] = cm["corner_time"]
+        m["_moving_time"] = cm["moving_time"]
         m["_bag"] = b
         per.append(m)
     # repeatability CV across bags (duration)
@@ -408,6 +454,14 @@ def main():
         xs = "—" if x is None else (f"{x:.4f}" if abs(x) < 100 else f"{x:.1f}")
         ss = "—" if s is None else f"{s:.1f}"
         print(f"| {iid} | {name} | {xs} | {T:.4g} | {U:.4g} | {'越大' if direction=='up' else '越小'} | {w} | {ss} | {st} | {src} |")
+    print()
+    ct = base.get("_corner_time")
+    if ct is not None:
+        print(f"过弯秒表（弯区间固定取自参考 plan，弧长投影）：过弯 {ct:.2f} s，"
+              f"行驶 {base.get('_moving_time', float('nan')):.2f} s，"
+              f"横向加速度 p95 {base.get('_alat_p95', float('nan')):.2f} m/s²，"
+              f"i5 旧值（空转，仅参考）{base.get('_p95_dwdt') or 0:.2f}")
+        print()
     print()
     print("缺失/不可计算：避障成功率、鲁棒性成功率（无对应任务数据）" if cvs is not None
           else "缺失/不可计算：避障成功率、鲁棒性成功率、重复性 CV（需 2 个包）")

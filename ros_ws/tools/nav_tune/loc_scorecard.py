@@ -167,8 +167,12 @@ def main():
     ap.add_argument("bag")
     ap.add_argument("--json", default="")
     ap.add_argument("--reference-bag", help="Compare map pose against an earlier recording")
+    ap.add_argument("--input-bag", help="Use the replay input bag start for timing")
     args = ap.parse_args()
     diag, mo, base, replay_start = load(args.bag)
+    if args.input_bag:
+        metadata = rosbag2_py.Info().read_metadata(args.input_bag, "sqlite3")
+        replay_start = metadata.starting_time.nanoseconds * 1e-9
     if not diag:
         raise SystemExit("no localization diagnostics in bag")
     vals = {k: [] for k in GATES}

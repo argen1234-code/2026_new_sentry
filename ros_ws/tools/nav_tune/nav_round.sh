@@ -16,9 +16,12 @@ source /opt/ros/humble/setup.bash
 source install/setup.bash
 
 RUN=${1:?bag_prefix}
-GX=${2:-5.109}; GY=${3:--0.44}
-BX=${4:-0.0};   BY=${5:--0.2}
+# 2026-11-24（阶段63/64）：换到新图 lab_1124 与实测目标点；终点朝向沿走廊 −67°。
+GX=${2:-2.10};  GY=${3:--5.02}
+BX=${4:--0.15}; BY=${5:-0.46}
+YAW=${YAW:--1.174}
 REFX=${REFX:--0.05}; REFY=${REFY:--0.05}
+REFYAW=${REFYAW:--1.18}   # 起点朝向（沿走廊），偏差超 0.20 rad 也判不过
 LOG=/tmp/${RUN}_real.log
 export TOOLS=$PWD/tools/nav_tune
 : > "$LOG"
@@ -46,14 +49,14 @@ nohup ros2 launch sentry_bringup sentry.launch.py \
   enable_referee:=false enable_decision:=false \
   auto_lift_roll:=true auto_nav_ready:=true gimbal_spin_rate:=3.14 \
   visualization:=headless \
-  map:=$PWD/src/sentry_navigation/pb2025_nav_bringup/map/reality/lab_1121.yaml \
-  prior_pcd_file:=$PWD/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1121.pcd \
+  map:=$PWD/src/sentry_navigation/pb2025_nav_bringup/map/reality/lab_1124.yaml \
+  prior_pcd_file:=$PWD/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1124.pcd \
   > "$LOG" 2>&1 &
 
 for i in $(seq 1 90); do grep -q "切模式 4" "$LOG" && break; sleep 1; done
 grep -q "切模式 4" "$LOG" || { echo "NO MODE4 IN 90 s -> ABORT"; tail -20 "$LOG"; exit 1; }
 echo "mode4 $(date +%T)"
-sleep 8
+sleep 3   # 2026-11-23：8→3 s，锚点/TF 门槛才是能否发目标的判据
 
 if grep -q "定位状态 DEGRADED" "$LOG"; then
   for i in $(seq 1 70); do
@@ -62,42 +65,21 @@ if grep -q "定位状态 DEGRADED" "$LOG"; then
   done
 fi
 
-getpose(){ timeout 5 ros2 run tf2_ros tf2_echo map base_footprint 2>/dev/null | grep -m1 Translation | sed 's/.*\[\(.*\)\]/\1/'; }
-devof(){ python3 -c "import math
-s='$1'.replace('[','').replace(']','').split(',')
-try: print(f'{math.hypot(float(s[0])-($REFX),float(s[1])-($REFY)):.2f}')
-except Exception: print('9.99')"; }
-
-p=$(getpose); d=$(devof "$p")
-echo "start pose $p dev ${d} m (ref $REFX,$REFY)"
-if python3 -c "import sys;sys.exit(0 if float('${d:-9}')>0.20 else 1)"; then
+# 一键锚点/TF 检查（单进程，约 2 s）：dev ≤0.20 m 且 /odometry vs TF(odom) ≤0.30 m
+tfchk(){ python3 "$TOOLS/tf_check.py" --ref $REFX $REFY --ref-yaw $REFYAW; }
+tfout=$(tfchk); echo "tf: $tfout"
+# FORCE_INIT=1：即使首检通过也强制发一次 /initialpose（专验"启动保持"路径）
+if ! echo "$tfout" | grep -q "ok 1" || [ "${FORCE_INIT:-0}" = "1" ]; then
   ros2 topic pub --once /initialpose geometry_msgs/msg/PoseWithCovarianceStamped \
     "{header: {frame_id: map}, pose: {pose: {position: {x: $REFX, y: $REFY}, orientation: {z: -0.0400, w: 0.9992}}, covariance: [0.25,0,0,0,0,0,0,0.25,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.07]}}" 2>&1 | tail -1
-  # 2026-11-23：手动初值可能被 gicp 拒（inlier<0.85），随后由全局重定位恢复（实测约 8 s）。
-  # 因此这里轮询最多 40 s，等 dev 收敛到 ≤0.20 m 再继续。
+  # 手动初值可能被 gicp 拒（inlier<0.85），随后由全局重定位恢复（实测约 8 s）。
+  # 轮询最多 40 s，等 dev 收敛到 ≤0.20 m 再继续。
   for i in $(seq 1 20); do
-    sleep 2
-    p=$(getpose); d=$(devof "$p")
-    echo "  anchor poll $i: $p dev ${d} m"
-    python3 -c "import sys;sys.exit(0 if float('${d:-9}')<=0.20 else 1)" && break
+    sleep 2; tfout=$(tfchk); echo "  poll $i: $tfout"
+    echo "$tfout" | grep -q "ok 1" && break
   done
-  python3 -c "import sys;sys.exit(0 if float('${d:-9}')>0.20 else 1)" && { echo "ANCHOR STILL OFF -> ABORT"; exit 1; }
-  echo "after initialpose $p dev ${d} m"
+  echo "$tfout" | grep -q "ok 1" || { echo "ANCHOR/TF STILL OFF -> ABORT"; exit 1; }
 fi
-
-echo "== TF preflight"
-o=$(timeout 5 ros2 topic echo --once /odometry --field pose.pose.position 2>/dev/null | tr '\n' ' ')
-t=$(timeout 5 ros2 run tf2_ros tf2_echo odom base_footprint 2>/dev/null | grep -m1 Translation | sed 's/.*\[\(.*\)\]/\1/')
-echo "odometry: $o | tf base: $t"
-ok=$(python3 -c "
-import math
-o='$o'.replace('x:','').replace('y:','').replace('z:','').split()
-t='$t'.replace('[','').replace(']','').split(',')
-d=math.hypot(float(o[0])-float(t[0]), float(o[1])-float(t[1]))
-print(f'{d:.2f}', 'OK' if d<=0.3 else 'BAD')
-" 2>/dev/null)
-echo "diff $ok"
-case "$ok" in *BAD*) echo "TF INCONSISTENT -> ABORT"; exit 1;; esac
 
 TOPICS="/unified_cmd /chassis/state /usb_bridge/state /tf /tf_static /odometry /plan /cmd_vel /cmd_vel_controller /cmd_vel_nav2_result /lookahead_point /global_costmap/costmap /local_costmap/costmap /goal_pose /terrain_map /terrain_map_ext /diagnostics /gimbal/state /behavior_tree_log"
 BAD_BAGS=0
@@ -106,9 +88,9 @@ for run in a b; do
   nohup ros2 bag record -o ~/bags/${RUN}_$run $TOPICS > /tmp/rec_${RUN}_$run.log 2>&1 &
   rec=$!
   sleep 2
-  python3 "$TOOLS/send_goal.py" $GX $GY --timeout 120; rc1=$?
+  python3 "$TOOLS/send_goal.py" $GX $GY --yaw $YAW --timeout 120; rc1=$?
   echo "  out rc=$rc1 $(date +%T)"
-  python3 "$TOOLS/send_goal.py" $BX $BY --timeout 120; rc2=$?
+  python3 "$TOOLS/send_goal.py" $BX $BY --yaw $YAW --timeout 120; rc2=$?
   echo "  back rc=$rc2 $(date +%T)"
   sleep 1; kill -INT $rec 2>/dev/null; sleep 2
   # 录后 TF 频率/帧数门槛（pitfalls #54）

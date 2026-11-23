@@ -56,6 +56,20 @@ def generate_launch_description():
         allow_substs=True,
     )
 
+    # 阶段65：本地化验收参数以 launch 内联覆盖为准（YAML 块在多处启动路径下未生效，
+    # 2026-11-24 实测节点仍读旧默认 min_inlier 0.60 / max_correction 0.30）。
+    gicp_overrides = {
+        "min_inlier_ratio": 0.60,
+        "min_inlier_ratio_recovery": 0.85,
+        "max_correction_trans": 0.30,
+        "max_correction_yaw": 0.20,
+        "degraded_after_rejects": 6,
+        "startup_hold_dist": 1.5,
+        "startup_hold_time": 8.0,
+        "startup_hold_max_trans": 0.12,
+        "startup_hold_max_yaw": 0.08,
+    }
+
     stdout_linebuf_envvar = SetEnvironmentVariable(
         "RCUTILS_LOGGING_BUFFERED_STREAM", "1"
     )
@@ -150,7 +164,7 @@ def generate_launch_description():
                 output="screen",
                 respawn=use_respawn,
                 respawn_delay=2.0,
-                parameters=[configured_params, {"prior_pcd_file": prior_pcd_file}],
+                parameters=[configured_params, gicp_overrides, {"prior_pcd_file": prior_pcd_file}],
                 arguments=["--ros-args", "--log-level", log_level],
             ),
             Node(
@@ -182,7 +196,7 @@ def generate_launch_description():
                 package="small_gicp_relocalization",
                 plugin="small_gicp_relocalization::SmallGicpRelocalizationNode",
                 name="small_gicp_relocalization",
-                parameters=[configured_params, {"prior_pcd_file": prior_pcd_file}],
+                parameters=[configured_params, gicp_overrides, {"prior_pcd_file": prior_pcd_file}],
             ),
             ComposableNode(
                 package="nav2_lifecycle_manager",

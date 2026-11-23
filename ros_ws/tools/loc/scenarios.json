@@ -20,8 +20,37 @@
   "S4": {
     "bag": "~/bags/lab1121_base_1831",
     "pcd": "ros_ws/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1121.pcd",
-    "init_pose": [0.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+    "init_pose": [
+      0.5,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
     "description": "Same inputs as S1 with 0.5 m initial map-to-odom x offset.",
+    "reference": "recorded_tf_only"
+  },
+  "S5": {
+    "bag": "~/bags/lab1121_base_1831",
+    "pcd": "ros_ws/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1121.pcd",
+    "manual_init": [
+      -0.5,
+      0.0,
+      0.0
+    ],
+    "description": "Startup with a manual /initialpose 0.5 m off (validates manual anchor + startup hold).",
+    "reference": "recorded_tf_only"
+  },
+  "S6": {
+    "bag": "~/bags/lab1121_base_1831",
+    "pcd": "ros_ws/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1121.pcd",
+    "manual_init": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "description": "Manual /initialpose at the bag's true start (~0,0,0): validates manual anchor acceptance + startup hold on/off.",
     "reference": "recorded_tf_only"
   }
 }

@@ -187,7 +187,7 @@ small_gicp_relocalization:
     # ---- 配准验收（2026-11-13 可靠性调优）----
     # 未通过验收的配准不更新 map->odom；连续拒绝进入 DEGRADED 并冻结 TF。
     # 状态发布在 /diagnostics 的 localization/gicp 上。
-    min_inlier_ratio: 0.60          # 匹配点占比下限（正常跟踪）
+    min_inlier_ratio: 0.60          # 阶段65：恢复闸门（全接受曾放行 0.5 rad 朝向错、导致撞车）
     # 恢复路径（大修正/重锚/全局重定位）必须用强门限：T2 实测中 inlier 0.61-0.72 的
     # 错误匹配也能连续稳定，据此接受过 1.2 m/38° 的错误位姿。
     min_inlier_ratio_recovery: 0.85
@@ -195,9 +195,14 @@ small_gicp_relocalization:
     # 观测覆盖：单侧遮挡时 inlier 比例不会掉（源点少了但都匹配），用方位扇区覆盖识别
     min_sector_coverage: 0.60
     min_source_points: 300
-    max_correction_trans: 0.30      # 单次修正平移上限 m（2 Hz 下正常为毫米级）
-    max_correction_yaw: 0.20        # 单次修正偏航上限 rad
-    degraded_after_rejects: 6       # 连续拒绝次数（≈3 s）后进入 DEGRADED
+    max_correction_trans: 0.30      # 单次修正平移上限 m
+    max_correction_yaw: 0.20        # 单次修正偏航上限 rad（关键：拦 0.5 rad 滑位）
+    degraded_after_rejects: 6       # 连续拒绝 ≈3 s 进入 DEGRADED
+    # 阶段65 A：启动保持（借鉴东北大学：初始化要求完整位姿、走廊沿轴弱可观不更新）
+    startup_hold_dist: 1.5          # 走出 1.5 m 前只接受小修正
+    startup_hold_time: 8.0          # 或超时 8 s 结束
+    startup_hold_max_trans: 0.12
+    startup_hold_max_yaw: 0.08
     reanchor_consistency_trans: 0.05   # 连续多次配准收敛到同一大修正时判为真实位移
     reanchor_consistency_yaw: 0.03
     reanchor_after_stable: 3           # 稳定次数达到后重新锚定（约 1.5 s）
@@ -418,8 +423,8 @@ controller_server:
       min_max_sum_error: 1.0
       lookahead_dist: 2.0
       use_velocity_scaled_lookahead_dist: true
-      lookahead_time: 0.6
-      min_lookahead_dist: 0.35  # K1（阶段51）：收短前瞻修切弯
+      lookahead_time: 0.7   # 阶段64 C4：0.6→0.7（C2 的 0.8 提速但切角，取插值）
+      min_lookahead_dist: 0.45  # 阶段64 C4：0.35→0.45
       max_lookahead_dist: 1.0
       use_interpolation: true  # 启用插值，使路径更平滑
       use_rotate_to_heading: false
@@ -502,8 +507,8 @@ local_costmap:
         map_subscribe_transient_local: True  # map_server 与 slam_toolbox 均以 transient_local 发布 /map
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.70  # 0.26 内切圈 + 3×0.26 膨胀带，给 Theta* 居中倾向
+        cost_scaling_factor: 3.0   # 阶段65 E6：居中配置（docs/parameters.md 2026-10-24 定案）
+        inflation_radius: 1.04   # 阶段65 E6：0.70→1.04（0.26+3×0.26，居中、两侧余量均匀）
       always_send_full_costmap: True
 
 global_costmap:
@@ -558,8 +563,8 @@ global_costmap:
         map_subscribe_transient_local: True  # map_server 与 slam_toolbox 均以 transient_local 发布 /map
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 4.0
-        inflation_radius: 0.70  # 0.26 内切圈 + 3×0.26 膨胀带，给 Theta* 居中倾向
+        cost_scaling_factor: 3.0   # 阶段65 E6：居中配置（docs/parameters.md 2026-10-24 定案）
+        inflation_radius: 1.04   # 阶段65 E6：0.70→1.04（0.26+3×0.26，居中、两侧余量均匀）
       always_send_full_costmap: True
 
 # The yaml_filename does not need to be specified since it going to be set by defaults in launch.
