@@ -1,0 +1,49 @@
+{
+  "_comment": "Extracted from /home/gzu-prink/bags/baseline_1123_a (25.5 s); goals from /goal_pose, cross-checked against /plan endpoint switches.",
+  "bag": "/home/gzu-prink/bags/baseline_1123_a",
+  "map": "/home/gzu-prink/2026_new_sentry/ros_ws/src/sentry_navigation/pb2025_nav_bringup/map/reality/lab_1121.yaml",
+  "map_odom": {
+    "x": -0.0832,
+    "y": -0.1144,
+    "z": -0.0122,
+    "yaw": 0.509
+  },
+  "map_odom_z_range": [
+    -0.0223,
+    -0.0025
+  ],
+  "init": {
+    "x": 0.035,
+    "y": 0.0678,
+    "yaw": -0.5881
+  },
+  "goals": [
+    {
+      "t": 3.19,
+      "x": 5.125,
+      "y": -0.425,
+      "yaw": 0.0
+    },
+    {
+      "t": 14.63,
+      "x": -0.025,
+      "y": -0.175,
+      "yaw": 0.0
+    }
+  ],
+  "plan_switches": [
+    [
+      3.19,
+      5.125,
+      -0.425,
+      0.0
+    ],
+    [
+      14.63,
+      -0.025,
+      -0.175,
+      0.0
+    ]
+  ],
+  "duration_s": 25.45
+}

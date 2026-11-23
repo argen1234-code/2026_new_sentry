@@ -673,7 +673,10 @@ velocity_smoother:
     # 否则会被更紧的一处静默截断（见 docs/parameters.md §4.2）。
     max_velocity: [1.4, 0.60, 0.8]
     min_velocity: [-1.4, -0.60, -0.8]
-    max_accel: [2.5, 2.5, 4.0]
+    # 2026-11-23 阶段60 实车 A/B（S2）：起步加速度 2.5→1.5，打分表 item13 2.85→1.95、
+    # item5 1.86→1.69、item15 0.151→0.079；横偏 item7 保持 0.175（CB1 的 rotation
+    # 改动会把 item7 恶化到 0.263，已否决）。减速仍 2.5。备份 ~/nav2_params_s2.yaml。
+    max_accel: [1.5, 1.5, 2.5]
     max_decel: [-2.5, -2.5, -4.0]
     odom_topic: "odometry"
     odom_duration: 0.1
