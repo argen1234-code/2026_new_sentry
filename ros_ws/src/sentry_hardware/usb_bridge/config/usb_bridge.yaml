@@ -16,7 +16,9 @@ usb_bridge:
     # 2*pi/19.2032 = 0.3272 rad instead of 2*pi.
     # 新固件 0x83 的 position_rad 是 3508 编码器角（0..2π），按 2π 解缠
     wheel_position_wrap_rad: 6.2831853
-    wheel_joint_signs: [-1.0, 1.0, 1.0, -1.0]
+    # 2026-11-22 实测（lab1121_nav_1542：TF 车体速度 vs URDF 四轮滚动方向）：
+    # MCU 0x83 数组顺序 = [BR, FR, FL, BL]，四轮符号全 +（一致率 0.92-0.96）。
+    wheel_joint_signs: [1.0, 1.0, 1.0, 1.0]
     # 外置里程计（0x85）。frame_yaw 暂沿用 cmd_vel_to_unified 的底盘安装角，
     # 真机标定后再回填；publish_tf 默认关闭，只在标定启动里打开，避免与
     # sensor_scan_generation 的 odom->base_footprint 抢同一个子帧。

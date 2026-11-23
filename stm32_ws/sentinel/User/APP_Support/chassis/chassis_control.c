@@ -715,6 +715,10 @@ static fp32 Model_Based_Control(uint8_t motor_idx, fp32 set_speed, fp32 ref_spee
 	{
 		friction_ff_scale = CHASSIS_BRAKE_FRICTION_FF_SCALE;
 	}
+	if (chassis_host_nav_active() != 0u)
+	{
+		friction_ff_scale *= CHASSIS_HOST_NAV_FRICTION_FF_SCALE;
+	}
 
 	chassis_move.model_last_speed_set[motor_idx] = set_speed;
 
@@ -828,6 +832,12 @@ static void chassis_dynamic_current_limit_update(chassis_move_t *chassis_move_li
 		if (total_demand_a > CHASSIS_CURRENT_DEMAND_EPS_A)
 		{
 			target_limit_a += CHASSIS_CURRENT_DYNAMIC_POOL_A * demand_a[i] / total_demand_a;
+		}
+
+		/* 制动实验：默认 0，不改变现有行为；启用后放宽刹车可用电流。 */
+		if (chassis_move_limit->stop_brake_active[i] != 0u)
+		{
+			target_limit_a += CHASSIS_BRAKE_CURRENT_EXTRA_A;
 		}
 
 		target_limit_a = fp32_constrain(target_limit_a, CHASSIS_CURRENT_BASE_LIMIT_A, CHASSIS_CURRENT_SINGLE_MAX_A);

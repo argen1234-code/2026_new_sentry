@@ -359,7 +359,16 @@ static uint8_t bridge_send_wheel_state(uint32_t now_ms)
         legacy_write_f32(&payload[26U + (4U * i)], pos);
         payload[42U + i] = temp;
         payload[46U + i] = temp;
-        legacy_write_u16(&payload[50U + (2U * i)], 0u);
+        /* 4×int16：0x83 原力矩字段，2026-11-22 起填电机实测电流（mA）。
+         * given_current 是 C620 反馈的转矩电流（-16384..16384 对应 ±20 A）。 */
+        {
+            int32_t cur_ma = 0;
+            if (m != NULL)
+            {
+                cur_ma = ((int32_t)m->given_current * 20000) / 16384;
+            }
+            legacy_write_u16(&payload[50U + (2U * i)], (uint16_t)(int16_t)cur_ma);
+        }
     }
 
     return bridge_send(LEGACY_ID_WHEEL_STATE, &s_seq_wheel, payload, LEGACY_WHEEL_STATE_LEN);

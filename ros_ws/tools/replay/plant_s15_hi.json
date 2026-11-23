@@ -1,0 +1,13 @@
+{
+  "v_gain": 0.55,
+  "wz_gain": 0.6,
+  "lag_tau": 0.45,
+  "latency": 0.05,
+  "deadband_v": 0.0,
+  "deadband_w": 0.0,
+  "frame_yaw_deg": -135.0,
+  "_comment": "Reused calibrated plant (stage 43/49): v_gain 0.55 + cmd_scale 1.5 * cmd_max 1.2 + v_max 1.3 (measured chassis top ~1.25-1.3). The 2026-11-22 refit on lab1121_s15_1740 gave v_gain 0.75 but XY RMSE 0.80 m (gate fail), so the calibrated plant is kept. [hi: bridge clamp effectively removed]",
+  "cmd_scale": 1.5,
+  "cmd_max": 3.0,
+  "v_max": 1.3
+}

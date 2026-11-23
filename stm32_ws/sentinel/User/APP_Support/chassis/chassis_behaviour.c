@@ -42,6 +42,26 @@ chassis_behaviour_e chassis_behaviour_mode = CHASSIS_NO_MOVE;
 extern super_cap_mode_e super_cap_mode;
 
 /**
+  * @brief          主机导航（CRUISE / HOLD）是否生效
+  * @note           判据与底盘行为里的主机分支一致：链路在线、遥控未接管、主机模式为 3/4。
+  *                 仅用于选择摩擦前馈倍数，保证遥控直控手感不受影响。
+  * @retval         1: 主机导航模式生效；0: 其他（遥控 / FOLLOW / 停止）
+  */
+uint8_t chassis_host_nav_active(void)
+{
+	const host_ctrl_t *host = legacy_bridge_host_ctrl();
+
+	if ((legacy_bridge_host_link_active() == 0u) ||
+	    (legacy_bridge_rc_override_active() != 0u) ||
+	    (host == NULL))
+	{
+		return 0u;
+	}
+	return (uint8_t)((host->mode == LEGACY_HOST_MODE_CRUISE) ||
+	                 (host->mode == LEGACY_HOST_MODE_HOLD));
+}
+
+/**
   * @brief          设置底盘行为模式
   * @retval         none
   */

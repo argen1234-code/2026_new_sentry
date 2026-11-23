@@ -113,6 +113,7 @@ class Collector(Node):
         self.latest_vF = None
         self.joint = 0.0
         self.samples = []
+        self.wz = []
         # 用 /odometry 的 header 时间戳作为“原始包内时间”（Twist 无 header）
         self.bag_time = 0.0
         self.latest_vG = (0.0, 0.0)
@@ -140,13 +141,14 @@ class Collector(Node):
             return
         vx = msg.vx_mm_s / 1000.0
         vy = msg.vy_mm_s / 1000.0
+        self.wz.append(msg.wz_mdeg_s)
         if math.hypot(vx, vy) < 0.05:
             return
         self.samples.append((self.latest_vF[0], self.latest_vF[1], self.latest_vF[2],
                              self.latest_vG[0], self.latest_vG[1], vx, vy, self.joint))
 
 
-def run_nodes():
+def run_nodes(spin):
     # 直接起安装目录里的可执行文件：`ros2 run` 的 wrapper 被杀后子进程会残留，
     # 上一轮旧代码的节点会和新节点同时发 /unified_cmd（曾导致新旧样本混杂）。
     subprocess.run(['pkill', '-9', '-f', '[f]ake_vel_transform_node'])
@@ -166,7 +168,7 @@ def run_nodes():
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
         subprocess.Popen(
             [cmd, '--ros-args', '-p', 'host_mode:=4', '-p', 'enable_motion:=true',
-             '-p', 'gimbal_spin_rate:=0.3', '-p', 'auto_nav_ready:=false',
+             '-p', f'gimbal_spin_rate:={spin}', '-p', 'auto_nav_ready:=false',
              '-p', 'auto_lift_roll:=false'],
             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL),
     ]
@@ -178,6 +180,7 @@ def main():
     ap.add_argument('--bag', default=BAG)
     ap.add_argument('--offset', type=float, default=30.0)
     ap.add_argument('--dur', type=float, default=4.5)
+    ap.add_argument('--spin', type=float, default=0.375, help='慢扫角速度 rad/s')
     args = ap.parse_args()
 
     print('加载原始包参考数据…')
@@ -203,7 +206,7 @@ def main():
         k = math.hypot(*w) / math.hypot(u[1], u[2])
         return mu, k, w
 
-    procs = run_nodes()
+    procs = run_nodes(args.spin)
     rclpy.init()
     node = Collector()
     try:
@@ -272,7 +275,11 @@ def main():
         return np.array(es)
 
     act = eval_actual()
-    print(f'\n回放样本 n={len(refs)}')
+    if node.wz:
+        print(f'回放样本 n={len(refs)}  wz 指令中位 {int(np.median(node.wz))} mdeg/s  '
+              f'唯一值 {sorted(set(node.wz))[:3]}')
+    else:
+        print(f'\n回放样本 n={len(refs)}')
     print(f'节点实际输出(/unified_cmd): 中位|e|={np.median(np.abs(act)):.1f}° '
           f'p90={np.percentile(np.abs(act),90):.1f}°')
 

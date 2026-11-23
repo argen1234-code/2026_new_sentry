@@ -415,3 +415,299 @@ groups:
     label: 弯道减速放宽（reduction 0.4→0.5，弯道 0.60 m/s）
     changes:
       controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.5
+
+  # ---- 阶段43（lab_1121 定位模式回放）：诊断后选定的 8 轮 ------------------
+  I3:
+    label: 膨胀代价衰减 4.0→6.0（局部+全局，中线梯度更陡）
+    changes:
+      local_costmap.local_costmap.ros__parameters.inflation_layer.cost_scaling_factor: 6.0
+      global_costmap.global_costmap.ros__parameters.inflation_layer.cost_scaling_factor: 6.0
+  M1:
+    label: mark_threshold 0→1（3.14 转速下代价地图闪烁抑制）
+    changes:
+      local_costmap.local_costmap.ros__parameters.intensity_voxel_layer.mark_threshold: 1
+      global_costmap.global_costmap.ros__parameters.intensity_voxel_layer.mark_threshold: 1
+  C10:
+    label: 前瞻更短（time 0.7→0.6，min 0.4→0.3）
+    changes:
+      controller_server.ros__parameters.FollowPath.lookahead_time: 0.6
+      controller_server.ros__parameters.FollowPath.min_lookahead_dist: 0.3
+  C11:
+    label: 前瞻更长（time 0.7→1.0，min 0.4→0.5，北极熊值）
+    changes:
+      controller_server.ros__parameters.FollowPath.lookahead_time: 1.0
+      controller_server.ros__parameters.FollowPath.min_lookahead_dist: 0.5
+  R43:
+    label: 组合：w_traversal 5 + 前瞻 time 0.6 / min 0.3
+    changes:
+      planner_server.ros__parameters.GridBased.w_traversal_cost: 5.0
+      controller_server.ros__parameters.FollowPath.lookahead_time: 0.6
+      controller_server.ros__parameters.FollowPath.min_lookahead_dist: 0.3
+
+  # ---- 阶段46：任务完成效率（速度）+ 平滑 8 轮 ----------------------------
+  S1:
+    label: 平滑器横移上限 0.60→1.20（对角/横移提速）
+    changes:
+      velocity_smoother.ros__parameters.max_velocity: [1.2, 1.2, 0.8]
+      velocity_smoother.ros__parameters.min_velocity: [-1.2, -1.2, -0.8]
+  S2:
+    label: 加减速度 2.5→3.5 m/s^2
+    changes:
+      velocity_smoother.ros__parameters.max_accel: [3.5, 3.5, 4.0]
+      velocity_smoother.ros__parameters.max_decel: [-3.5, -3.5, -4.0]
+  S3:
+    label: 弯道闸门放宽（curvature_min 0.3→0.5，reduction 0.4→0.5）
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_min: 0.5
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.5
+  S4:
+    label: 末端减速更晚（0.6→0.35 m，下限 0.05→0.12）
+    changes:
+      controller_server.ros__parameters.FollowPath.approach_velocity_scaling_dist: 0.35
+      controller_server.ros__parameters.FollowPath.min_approach_linear_velocity: 0.12
+  S5:
+    label: 目标容差 0.2→0.3（完成更早）
+    changes:
+      controller_server.ros__parameters.general_goal_checker.xy_goal_tolerance: 0.3
+  S6:
+    label: 固定前瞻 0.45 m（关闭速度缩放）
+    changes:
+      controller_server.ros__parameters.FollowPath.use_velocity_scaled_lookahead_dist: false
+      controller_server.ros__parameters.FollowPath.lookahead_dist: 0.45
+  S7:
+    label: 组合 S1+S2+S4（横移+加速度+末端）
+    changes:
+      velocity_smoother.ros__parameters.max_velocity: [1.2, 1.2, 0.8]
+      velocity_smoother.ros__parameters.min_velocity: [-1.2, -1.2, -0.8]
+      velocity_smoother.ros__parameters.max_accel: [3.5, 3.5, 4.0]
+      velocity_smoother.ros__parameters.max_decel: [-3.5, -3.5, -4.0]
+      controller_server.ros__parameters.FollowPath.approach_velocity_scaling_dist: 0.35
+      controller_server.ros__parameters.FollowPath.min_approach_linear_velocity: 0.12
+  S8:
+    label: 组合 S3+S6（弯道放宽+固定前瞻）
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_min: 0.5
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.5
+      controller_server.ros__parameters.FollowPath.use_velocity_scaled_lookahead_dist: false
+      controller_server.ros__parameters.FollowPath.lookahead_dist: 0.45
+
+  # ---- 阶段49：新速度包线（speed_scale 1.5 等效）下的 4 组加速参数 ----
+  A1:
+    label: 加速度 2.5→3.5（max_decel 同步）
+    changes:
+      velocity_smoother.ros__parameters.max_accel: [3.5, 3.5, 4.0]
+      velocity_smoother.ros__parameters.max_decel: [-3.5, -3.5, -4.0]
+  A2:
+    label: 激进加速上限 5.0
+    changes:
+      velocity_smoother.ros__parameters.max_accel: [5.0, 3.5, 4.0]
+      velocity_smoother.ros__parameters.max_decel: [-5.0, -3.5, -4.0]
+  A3:
+    label: 平移响应 kp 3.0→4.0
+    changes:
+      controller_server.ros__parameters.FollowPath.translation_kp: 4.0
+  A4:
+    label: 组合 A1+A3（加速度 3.5 + 平移 kp 4.0）
+    changes:
+      velocity_smoother.ros__parameters.max_accel: [3.5, 3.5, 4.0]
+      velocity_smoother.ros__parameters.max_decel: [-3.5, -3.5, -4.0]
+      controller_server.ros__parameters.FollowPath.translation_kp: 4.0
+
+  # ---- 阶段50：新基准（speed_scale 1.5）上继续抬 Nav2 速度上限找失败点 ----
+  V1:
+    label: 速度上限 1.2→1.4（smoother+controller）
+    changes:
+      velocity_smoother.ros__parameters.max_velocity: [1.4, 1.2, 0.8]
+      velocity_smoother.ros__parameters.min_velocity: [-1.4, -1.2, -0.8]
+      controller_server.ros__parameters.FollowPath.v_linear_max: 1.4
+      controller_server.ros__parameters.FollowPath.v_linear_min: -1.4
+  V2:
+    label: 速度上限 1.2→1.6
+    changes:
+      velocity_smoother.ros__parameters.max_velocity: [1.6, 1.2, 0.8]
+      velocity_smoother.ros__parameters.min_velocity: [-1.6, -1.2, -0.8]
+      controller_server.ros__parameters.FollowPath.v_linear_max: 1.6
+      controller_server.ros__parameters.FollowPath.v_linear_min: -1.6
+  V3:
+    label: 速度上限 1.2→1.8
+    changes:
+      velocity_smoother.ros__parameters.max_velocity: [1.8, 1.2, 0.8]
+      velocity_smoother.ros__parameters.min_velocity: [-1.8, -1.2, -0.8]
+      controller_server.ros__parameters.FollowPath.v_linear_max: 1.8
+      controller_server.ros__parameters.FollowPath.v_linear_min: -1.8
+  V4:
+    label: 速度上限 1.2→2.0
+    changes:
+      velocity_smoother.ros__parameters.max_velocity: [2.0, 1.2, 0.8]
+      velocity_smoother.ros__parameters.min_velocity: [-2.0, -1.2, -0.8]
+      controller_server.ros__parameters.FollowPath.v_linear_max: 2.0
+      controller_server.ros__parameters.FollowPath.v_linear_min: -2.0
+
+  # ---- 阶段51：1.4 基础速度下的 4 组过弯参数 ----
+  K1:
+    label: 前瞻收短（time 0.6 / min 0.35）
+    changes:
+      controller_server.ros__parameters.FollowPath.lookahead_time: 0.6
+      controller_server.ros__parameters.FollowPath.min_lookahead_dist: 0.35
+  K2:
+    label: 前瞻更短（time 0.5 / min 0.30）
+    changes:
+      controller_server.ros__parameters.FollowPath.lookahead_time: 0.5
+      controller_server.ros__parameters.FollowPath.min_lookahead_dist: 0.30
+  K3:
+    label: 弯道多减速（curvature_max 0.6 / reduction 0.35）
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_max: 0.6
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.35
+  K4:
+    label: 组合 K1+K3（前瞻 0.6/0.35 + 弯道减速）
+    changes:
+      controller_server.ros__parameters.FollowPath.lookahead_time: 0.6
+      controller_server.ros__parameters.FollowPath.min_lookahead_dist: 0.35
+      controller_server.ros__parameters.FollowPath.curvature_max: 0.6
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.35
+
+  # ---- 阶段52：过弯 4 组（母工程思路融合，基线=当前 K1） ----
+  C1:
+    label: 弯前减速提前（curvature_forward_dist 0.7→1.1，北极熊思路）
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_forward_dist: 1.1
+  C2:
+    label: 弯道速度下限 0.05→0.20（北极熊 2× 耦合，速度下限 0.4）
+    changes:
+      controller_server.ros__parameters.FollowPath.min_approach_linear_velocity: 0.20
+  C3:
+    label: BT 先平滑再跟踪（SmoothPath，中科大思路）
+    changes:
+      bt_navigator.ros__parameters.default_nav_to_pose_bt_xml: "{HERE}/bt/smooth_navigate_to_pose.xml"
+  C4:
+    label: 组合 C1+C2（弯前减速 + 速度下限）
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_forward_dist: 1.1
+      controller_server.ros__parameters.FollowPath.min_approach_linear_velocity: 0.20
+
+  # ---- 阶段54：新基准上的安全/平滑 6 组（+组合） ----
+  SF1:
+    label: 膨胀半径 0.70→0.90（局部+全局，离墙更远）
+    changes:
+      local_costmap.local_costmap.ros__parameters.inflation_layer.inflation_radius: 0.90
+      global_costmap.global_costmap.ros__parameters.inflation_layer.inflation_radius: 0.90
+  SF2:
+    label: 足迹 padding 0.02→0.06（局部+全局）
+    changes:
+      local_costmap.local_costmap.ros__parameters.footprint_padding: 0.06
+      global_costmap.global_costmap.ros__parameters.footprint_padding: 0.06
+  SF3:
+    label: Theta* w_traversal 10→5（贴中线，远离墙角）
+    changes:
+      planner_server.ros__parameters.GridBased.w_traversal_cost: 5.0
+  SF4:
+    label: 代价衰减 4.0→3.0（局部+全局，高代价带更宽）
+    changes:
+      local_costmap.local_costmap.ros__parameters.inflation_layer.cost_scaling_factor: 3.0
+      global_costmap.global_costmap.ros__parameters.inflation_layer.cost_scaling_factor: 3.0
+  SM1:
+    label: 控制频率 30→20 Hz（北极熊值）
+    changes:
+      controller_server.ros__parameters.controller_frequency: 20.0
+  SM2:
+    label: 曲率减速变化率 0.9→0.5（减速更平缓）
+    changes:
+      controller_server.ros__parameters.FollowPath.max_velocity_scaling_factor_rate: 0.5
+  SP1:
+    label: 速度上限 1.4→1.6（Nav2，配 plant_base_16）
+    changes:
+      velocity_smoother.ros__parameters.max_velocity: [1.6, 0.60, 0.8]
+      velocity_smoother.ros__parameters.min_velocity: [-1.6, -0.60, -0.8]
+      controller_server.ros__parameters.FollowPath.v_linear_max: 1.6
+      controller_server.ros__parameters.FollowPath.v_linear_min: -1.6
+  CB1:
+    label: 组合 SF1（膨胀 0.90）+ SM2（减速变化率 0.5）
+    changes:
+      local_costmap.local_costmap.ros__parameters.inflation_layer.inflation_radius: 0.90
+      global_costmap.global_costmap.ros__parameters.inflation_layer.inflation_radius: 0.90
+      controller_server.ros__parameters.FollowPath.max_velocity_scaling_factor_rate: 0.5
+
+  # ---- 阶段57：提前减速 6 组（配 plant_brake1122：decel 1.1 / latency 0.15） ----
+  ES1:
+    label: 预瞄 0.7→1.0（更早看到弯）
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_forward_dist: 1.0
+  ES2:
+    label: 预瞄 0.7→1.3
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_forward_dist: 1.3
+  ES3:
+    label: 高曲率缩放 0.4→0.30（弯里更慢）
+    changes:
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.30
+  ES4:
+    label: 组合 预瞄 1.3 + 高曲率缩放 0.30
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_forward_dist: 1.3
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.30
+  ES5:
+    label: smoother 减速 2.5→1.2（与底盘能力匹配）
+    changes:
+      velocity_smoother.ros__parameters.max_decel: [-1.2, -1.2, -2.0]
+  ES6:
+    label: 曲率阈值 0.3→0.25 + 预瞄 1.3
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_min: 0.25
+      controller_server.ros__parameters.FollowPath.curvature_forward_dist: 1.3
+
+  # ---- 阶段57b：弯道提速 6 组（直线已经不慢，瓶颈在弯道；配 plant_brake1122） ----
+  EC1:
+    label: 高曲率缩放 0.4→0.5（弯道少减）
+    changes:
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.5
+  EC2:
+    label: 高曲率缩放 0.4→0.6
+    changes:
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.6
+  EC3:
+    label: 曲率阈值 0.3→0.4（只减急弯）
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_min: 0.4
+  EC4:
+    label: 高曲率上限 0.7→1.0（中曲率少减）
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_max: 1.0
+  EC5:
+    label: 缩放变化率 0.9→1.5（出弯恢复更快）
+    changes:
+      controller_server.ros__parameters.FollowPath.max_velocity_scaling_factor_rate: 1.5
+  EC6:
+    label: 组合 缩放 0.6 + 变化率 1.5
+    changes:
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.6
+      controller_server.ros__parameters.FollowPath.max_velocity_scaling_factor_rate: 1.5
+
+  # ---- 阶段57c：弯道下限 4 组（对齐北极熊 2×min_approach 的弯道硬下限） ----
+  # 注意：min_approach_linear_velocity 同时抬高终点接近速度，必须检查到点精度。
+  EF1:
+    label: 接近下限 0.05→0.20（弯道下限 0.40 m/s）
+    changes:
+      controller_server.ros__parameters.FollowPath.min_approach_linear_velocity: 0.20
+  EF2:
+    label: 接近下限 0.05→0.25（弯道下限 0.50 m/s）
+    changes:
+      controller_server.ros__parameters.FollowPath.min_approach_linear_velocity: 0.25
+  EF3:
+    label: 缩放 0.6 + 接近下限 0.20
+    changes:
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.6
+      controller_server.ros__parameters.FollowPath.min_approach_linear_velocity: 0.20
+  EF4:
+    label: 曲率阈值 0.4 + 接近下限 0.25
+    changes:
+      controller_server.ros__parameters.FollowPath.curvature_min: 0.4
+      controller_server.ros__parameters.FollowPath.min_approach_linear_velocity: 0.25
+
+  # ---- 阶段57d：弯道三项组合 ----
+  PX1:
+    label: 缩放 0.6 + 变化率 1.5 + 接近下限 0.20（弯道三项）
+    changes:
+      controller_server.ros__parameters.FollowPath.reduction_ratio_at_high_curvature: 0.6
+      controller_server.ros__parameters.FollowPath.max_velocity_scaling_factor_rate: 1.5
+      controller_server.ros__parameters.FollowPath.min_approach_linear_velocity: 0.20

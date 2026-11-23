@@ -52,11 +52,31 @@ def load_defs(path):
         return yaml.safe_load(f)["groups"]
 
 
+# Replay-bench semantics (applied to every run, variants can still override):
+# the real stack navigates in gimbal_yaw_fake (world-fixed virtual frame) and
+# converts /cmd_vel through cmd_vel_to_unified. The bench has no gimbal model,
+# so it navigates in base_footprint and disables the fake-frame rotation.
+# Translation/path/costmap conclusions are unaffected; yaw-command conclusions
+# are approximate because the real chassis runs YAW_HOLD.
+REPLAY_OVERRIDES = {
+    "fake_vel_transform.ros__parameters.use_gimbal": False,
+    "bt_navigator.ros__parameters.robot_base_frame": "base_footprint",
+    "local_costmap.local_costmap.ros__parameters.robot_base_frame": "base_footprint",
+    "global_costmap.global_costmap.ros__parameters.robot_base_frame": "base_footprint",
+    "behavior_server.ros__parameters.robot_base_frame": "base_footprint",
+    # The real chassis runs YAW_HOLD (Nav2's wz goes to the gimbal, not the
+    # wheels), so the simulated chassis must not rotate either.
+    "controller_server.ros__parameters.FollowPath.enable_rotation": False,
+}
+
+
 def build_params(changes, out_path):
     with open(NAV_PARAMS) as f:
         text = f.read().replace("<robot_namespace>", "")
     data = yaml.safe_load(text)
-    for dotted, value in changes.items():
+    merged = dict(REPLAY_OVERRIDES)
+    merged.update(changes)
+    for dotted, value in merged.items():
         tokens = dotted.split(".")
         cur = data
         for tok in tokens[:-1]:
@@ -97,6 +117,10 @@ def real_stack_running():
 
 
 def plant_path(mode):
+    # A path lets a new recording's fit live next to the old one instead of
+    # overwriting plant_measured.json.
+    if os.path.isfile(mode):
+        return mode
     if mode == "measured":
         return os.path.join(HERE, "plant_measured.json")
     ideal = {
@@ -223,7 +247,9 @@ def run_one(name, variant, args, out_root):
     if stale and not args.force:
         raise SystemExit("a replay stack is still running:\n  " + "\n  ".join(stale)
                          + "\nstop it (or pass --force) before starting another run")
-    run_id = f"{name}__{args.plant}" + ("" if args.crop else "__nocrop")
+    plant_label = os.path.splitext(os.path.basename(args.plant))[0] \
+        if os.path.isfile(args.plant) else args.plant
+    run_id = f"{name}__{plant_label}" + ("" if args.crop else "__nocrop")
     if args.tag:
         run_id += f"__{args.tag}"
     run_dir = os.path.join(out_root, run_id)
@@ -356,7 +382,8 @@ def main():
                     help="scenario json in this directory (or an absolute path)")
     ap.add_argument("--defs", default=os.path.join(HERE, "variants.yaml"))
     ap.add_argument("--bag", default=None)
-    ap.add_argument("--plant", default="measured", choices=["measured", "ideal"])
+    ap.add_argument("--plant", default="measured",
+                    help="measured | ideal | path to a fitted plant JSON")
     ap.add_argument("--no-crop", dest="crop", action="store_false")
     ap.add_argument("--map", default=None,
                     help="costmap yaml; defaults to the scenario's own 'map' key")

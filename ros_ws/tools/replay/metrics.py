@@ -18,13 +18,23 @@ import rosbag2_py
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from rclpy.serialization import deserialize_message
 from geometry_msgs.msg import Twist
+from tf2_msgs.msg import TFMessage
 
+# /tf is needed for the robot pose: /odometry's child frame is the gimbal frame,
+# whose yaw spins with the 3.14 rad/s scan (2026-11-22). The chassis heading
+# lives in TF odom->base_footprint. Using /odometry here gave garbage
+# robot-frame transforms on real-robot bags.
 TOPICS = [
     "/odometry",
+    "/tf",
     "/plan",
     "/cmd_vel",
+    "/cmd_vel_nav2_result",
     "/global_costmap/costmap",
 ]
+
+BASE_PARENT = "odom"
+BASE_CHILD = "base_footprint"
 
 
 def reader(path, topics):
@@ -43,7 +53,7 @@ def yaw_of(q):
 
 def load(path):
     r = reader(path, TOPICS)
-    odom, plans, cmds, costs = [], [], [], []
+    odom, tf_base, plans, cmds, cmds_nav2, costs = [], [], [], [], [], []
     while r.has_next():
         topic, data, stamp = r.read_next()
         t = stamp * 1e-9
@@ -53,6 +63,11 @@ def load(path):
             odom.append((t, p.x, p.y, yaw_of(m.pose.pose.orientation),
                          m.twist.twist.linear.x, m.twist.twist.linear.y,
                          m.twist.twist.angular.z))
+        elif topic == "/tf":
+            for tr in deserialize_message(data, TFMessage).transforms:
+                if tr.header.frame_id == BASE_PARENT and tr.child_frame_id == BASE_CHILD:
+                    p = tr.transform.translation
+                    tf_base.append((t, p.x, p.y, yaw_of(tr.transform.rotation)))
         elif topic == "/plan":
             m = deserialize_message(data, Path)
             if m.poses:
@@ -60,9 +75,33 @@ def load(path):
         elif topic == "/cmd_vel":
             m = deserialize_message(data, Twist)
             cmds.append((t, m.linear.x, m.linear.y, m.angular.z))
+        elif topic == "/cmd_vel_nav2_result":
+            m = deserialize_message(data, Twist)
+            cmds_nav2.append((t, m.linear.x, m.linear.y, m.angular.z))
         elif topic == "/global_costmap/costmap":
             m = deserialize_message(data, OccupancyGrid)
             costs.append((t, m))
+    # /cmd_vel is the fake-frame output: its x/y are rotated by the gimbal yaw,
+    # which spins at 3.14 rad/s on the real robot, so its finite-difference
+    # acceleration is meaningless there. /cmd_vel_nav2_result is the controller
+    # command before that rotation; use it when the bag has it.
+    if cmds_nav2:
+        cmds = cmds_nav2
+    # Prefer the non-spinning chassis pose from TF; reconstruct a twist from
+    # consecutive poses so speed-based metrics keep working.
+    if len(tf_base) >= 10:
+        tf_base.sort(key=lambda x: x[0])
+        odom = []
+        j = 0
+        for i, (t, x, y, yaw) in enumerate(tf_base):
+            while j < i and t - tf_base[j][0] > 0.2:
+                j += 1
+            dt = t - tf_base[j][0]
+            if j < i and dt > 1e-3:
+                vx, vy = (x - tf_base[j][1]) / dt, (y - tf_base[j][2]) / dt
+            else:
+                vx = vy = 0.0
+            odom.append((t, x, y, yaw, vx, vy, 0.0))
     for lst in (odom, plans, cmds, costs):
         lst.sort(key=lambda x: x[0])
     return odom, plans, cmds, costs

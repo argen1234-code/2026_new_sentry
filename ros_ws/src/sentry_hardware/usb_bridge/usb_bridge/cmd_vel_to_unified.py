@@ -48,7 +48,9 @@ class CmdVelToUnified(Node):
         self.declare_parameter('auto_nav_ready', False)
         # 抬起后保持 FOLLOW 的缓冲时间：让 roll 位置机构停稳、固件退出
         # roll_motion_active，之后 CRUISE 的 YAW_HOLD 覆盖才会生效。
-        self.declare_parameter('ready_buffer_s', 2.0)
+        self.declare_parameter('ready_buffer_s', 1.0)
+        # 起栈后大 yaw 从 0 线性加到 gimbal_spin_rate 的时间（默认 1 s）
+        self.declare_parameter('spin_ramp_s', 1.0)
         # 大 yaw 指令方向：2026-11-21 桥的 gimbal_yaw_sign 改为 -1（关节角=物理角，
         # 逆时针为正）之后，**+wz 使关节角增大**（cruise_dry_1519 实测：wz=-0.8 时
         # 关节角从 -6.3° → -86.6°），所以这里必须取 +1。
@@ -153,6 +155,7 @@ class CmdVelToUnified(Node):
                                  self.on_roll_debug, 10)
         self._bridge_link_online = False
         self._ready_state = 0          # 0 等链路, 1 等抬起, 2 安全缓冲, 3 完成
+        self._spin_t0 = None           # 进入模式 3/4 的时刻；用于慢扫斜坡
         self._yaw_joint = None
         self._ready_t0 = 0.0
         # 防御性解缠：桥已发连续角时这里永不触发；万一拿到的是 ±π 折叠值也能自保
@@ -263,6 +266,15 @@ class CmdVelToUnified(Node):
         self._yaw_last_read = raw
         self._yaw_joint = raw + self._yaw_correction
 
+    def _effective_spin(self):
+        """慢扫角速度：进入模式 3/4 后 spin_ramp_s 内从 0 线性加到 gimbal_spin_rate。"""
+        spin = float(self.get_parameter('gimbal_spin_rate').value)
+        ramp = max(0.0, float(self.get_parameter('spin_ramp_s').value))
+        if ramp <= 0.0 or self._spin_t0 is None:
+            return spin
+        k = min(1.0, (time.monotonic() - self._spin_t0) / ramp)
+        return spin * k
+
     def _nav_ready_step(self, cmd):
         """起栈自动就绪：返回 True 表示本帧由该状态机接管（已发布 cmd）。
 
@@ -323,7 +335,8 @@ class CmdVelToUnified(Node):
                 'host_mode', rclpy.Parameter.Type.INTEGER, HOST_MODE_CRUISE)])
             self.get_logger().info(
                 'auto_nav_ready: 安全缓冲结束，切模式 4（慢扫 '
-                f'{float(self.get_parameter("gimbal_spin_rate").value):+.2f} rad/s）')
+                f'{float(self.get_parameter("gimbal_spin_rate").value):+.2f} rad/s，'
+                f'{max(0.0, float(self.get_parameter("spin_ramp_s").value)):.1f} s 内线性加到）')
             return False
         if self._ready_state == 4:
             # 就绪失败：保持停止，不带着未抬起的 roll 进模式 4
@@ -431,6 +444,11 @@ class CmdVelToUnified(Node):
             self.roll_toggle_frames -= 1
 
         mode = self._host_mode()
+        if mode in (HOST_MODE_CRUISE, HOST_MODE_HOLD):
+            if self._spin_t0 is None:
+                self._spin_t0 = time.monotonic()
+        else:
+            self._spin_t0 = None
         self._check_mode_ack(mode)
 
         if self._nav_ready_step(cmd):
@@ -457,9 +475,10 @@ class CmdVelToUnified(Node):
             # 否则"设目标点之前大 yaw 不转"（固件的云端注入要求 MOTION_ENABLE）。
             cmd.chassis_mode = mode
             if mode in (HOST_MODE_CRUISE, HOST_MODE_HOLD):
-                spin = float(self.get_parameter('gimbal_spin_rate').value)
-                if abs(spin) > 1e-3:
-                    wz = float(self.get_parameter('nav_yaw_sign').value) * spin
+                spin_cfg = float(self.get_parameter('gimbal_spin_rate').value)
+                if abs(spin_cfg) > 1e-3:
+                    wz = (float(self.get_parameter('nav_yaw_sign').value)
+                          * self._effective_spin())
                     cmd.wz_mdeg_s = int(round(wz * 180000.0 / math.pi))
                     cmd.chassis_status = CMD_VALID | CMD_MOTION_ENABLE | CMD_HOST_ONLY
                     self.pub.publish(cmd)
@@ -507,9 +526,10 @@ class CmdVelToUnified(Node):
         #   CRUISE(4)：底盘只平移；HOLD(3)：底盘小陀螺 + 小 yaw 扫描。
         # 路径自己的 wz 不下发；转速为 0 时才退回"对准目标点"。
         if mode in (HOST_MODE_CRUISE, HOST_MODE_HOLD):
-            spin = float(self.get_parameter('gimbal_spin_rate').value)
-            if abs(spin) > 1e-3:
-                wz = float(self.get_parameter('nav_yaw_sign').value) * spin
+            spin_cfg = float(self.get_parameter('gimbal_spin_rate').value)
+            if abs(spin_cfg) > 1e-3:
+                wz = (float(self.get_parameter('nav_yaw_sign').value)
+                      * self._effective_spin())
             else:
                 wz = self._yaw_track_wz()
 

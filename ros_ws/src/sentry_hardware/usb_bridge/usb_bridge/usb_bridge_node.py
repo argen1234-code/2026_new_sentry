@@ -56,15 +56,18 @@ from .protocol import (
 STM32_VID = 0x0483
 STM32_PID = 0x5740
 
-# MCU array order is RR, FL, RL, FR. Joint signs convert motor-positive
-# feedback to forward-positive wheel rotation (URDF axis +Y).
+# MCU 0x83 array order, verified 2026-11-22 against lab1121_nav_1542
+# (TF odom->base_footprint velocity vs URDF wheel rolling directions):
+#   idx0 -> back_right, idx1 -> front_right, idx2 -> front_left, idx3 -> back_left
+# agreement 0.92-0.96 for all four with signs +1 (the old [BR,FL,BL,FR]/[-1,1,1,-1]
+# put three wheels on the wrong names -> RViz wheels rolled backwards).
 WHEEL_JOINTS = [
     'wheel_back_right_joint',
+    'wheel_front_right_joint',
     'wheel_front_left_joint',
     'wheel_back_left_joint',
-    'wheel_front_right_joint',
 ]
-WHEEL_JOINT_SIGNS = [-1.0, 1.0, 1.0, -1.0]
+WHEEL_JOINT_SIGNS = [1.0, 1.0, 1.0, 1.0]
 
 # 云台关节（与 URDF 同名）：实车角度来自 0x86/0x87，零位与符号可标定。
 GIMBAL_JOINTS = [
@@ -73,8 +76,12 @@ GIMBAL_JOINTS = [
     'link_roll_joint',
     'link_small_yaw_joint',
 ]
-WHEEL_RADIUS_M = 0.045
+WHEEL_RADIUS_M = 0.075          # must match firmware Wheel_Radius (formal chassis)
 WHEEL_POSITION_WRAP_RAD = 25.0
+# 0x83 的 position 是电机轴单圈角（0..2π/8192 旋变），不是轮子角度。
+# M3508 减速比由固件 MPS_to_RPM=2445.72 反推：gear = 2445.72*2π*0.075/60 = 19.2032。
+# 轮关节角 = 电机角 / gear；否则 RViz 里轮子会快 19.2 倍。
+GEAR_RATIO = 19.2032
 
 
 class UsbBridge(Node):
@@ -91,6 +98,7 @@ class UsbBridge(Node):
         self.declare_parameter('wheel_radius', WHEEL_RADIUS_M)
         self.declare_parameter('wheel_position_wrap_rad', WHEEL_POSITION_WRAP_RAD)
         self.declare_parameter('wheel_joint_signs', WHEEL_JOINT_SIGNS)
+        self.declare_parameter('wheel_gear_ratio', GEAR_RATIO)
         # 外置里程计（0x85）：车体系相对 base_footprint 的航向，与
         # cmd_vel_to_unified.frame_yaw 同源；标定前先沿用该值。
         self.declare_parameter('wheel_odom_frame_yaw_deg', -135.0)
@@ -526,7 +534,9 @@ class UsbBridge(Node):
         msg.fault_flags = state['fault_flags']
         msg.speed_mps = state['speed_mps']
         msg.position_rad = state['position_rad']
-        msg.torque_nm = [float(v) / 1000.0 for v in state['torque_mnm']]
+        # 0x83 的原力矩字段现回传电机电流（mA）；torque_nm 保留但不再由固件填。
+        msg.torque_nm = [0.0, 0.0, 0.0, 0.0]
+        msg.current_a = [float(v) / 1000.0 for v in state['current_ma']]
         msg.temp_mos_c = state['temp_mos_c']
         msg.temp_motor_c = state['temp_motor_c']
         self.chassis_pub.publish(msg)
@@ -544,11 +554,12 @@ class UsbBridge(Node):
         # 四个轮关节必须每帧都发：没有 0x83 轮速时发 0，否则 robot_state_publisher
         # 不会发布这些坐标帧，RViz 会把轮子都画在原点（看起来像叠在一起）。
         st = self.last_wheel_state
+        gear = float(self.get_parameter('wheel_gear_ratio').value) or 1.0
         for i, sign in enumerate(self.wheel_signs):
             if st is not None:
                 unwrapped = self._unwrap_wheel(i, st['position_rad'][i])
                 js.name.append(WHEEL_JOINTS[i])
-                js.position.append(sign * unwrapped)
+                js.position.append(sign * unwrapped / gear)
                 js.velocity.append(sign * st['speed_mps'][i] / self.wheel_radius)
             else:
                 js.name.append(WHEEL_JOINTS[i])

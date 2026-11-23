@@ -705,3 +705,60 @@
   或评估打开 `use_scan_matching` 后重测。
 - **涉及文件**：`pb2025_nav_bringup/config/reality/nav2_params.yaml`（slam_toolbox 段）、建图产物
 - **日期**：2026-11-21
+
+## 44. referee_serial_bridge 与底盘 CDC 抢 `/dev/ttyACM0`，底盘帧率塌到 ~7 帧/s
+
+- **现象**：起全栈后 `/usb_bridge/state` 反复 link timeout、底盘遥测 rx 只有 ~7 帧/s，
+  探针门禁报"未收到 /odometry"；只起 `usb_bridge` 时一切正常（~260 帧/s）。
+- **根因**：`sentry.launch.py` 的 `referee_device` 默认 `/dev/ttyACM0`，与底盘串口相同，
+  两个读者分抢同一字节流；launch 的 `enable_referee` 描述里本就写了这个冲突。
+- **修正**：手动调参/回放用 `enable_referee:=false`；确实要裁判时显式
+  `referee_device:=/dev/ttyACM1`。
+- **涉及文件**：`ros_ws/src/sentry_bringup/launch/sentry.launch.py`
+- **验证方式**：关裁判后 rx ~260 帧/s、无 link timeout；开启时 ~7 帧/s。
+- **日期**：2026-11-22
+
+## 45. gicp 锚点偏 0.2–2.8 m：规划失败/目标被取消，需起始位姿门槛 + `/initialpose`
+
+- **现象**：起栈后 `map→base_footprint` 的起始位姿偏离基准起点 0.2–2.8 m。轻则规划器
+  `Could not generate path`（车停在半路），重则 `localization_supervisor` 判 DEGRADED 取消目标；
+  还可能表现为 `/odometry` 在走而 map 位姿几乎不动（gicp 把运动抵消）。
+- **根因**：LIO odom 原点随起步姿态/位置变化，gicp 在窄走廊里可能锁到错误最小解；
+  增量修正超过 0.30 m / 0.20 rad 会被拒绝，DEGRADED 后要等全局重定位（约 30 s）。
+- **修正**：起栈后先量起始 map 位姿与基准起点 (0.03,−0.23) 的偏差；>0.15–0.20 m 就发
+  `/initialpose`（small_gicp 会校验），仍不收敛则中止并人工摆车；实车 A/B 脚本已内置此门槛。
+- **验证方式**：偏差 0.19→0.12 m 后目标一次成功；未校正的 1.1 m / 2.8 m 案例均失败。
+- **日期**：2026-11-23
+
+## 46. 回放的 jitter（抖动）是"相邻规划重锚定"，不是车体抖动
+
+- **现象**：相同参数下 jitter p90 0.18–0.23 m，易被当作车体抖动；换更快的参数时抖动反而变大。
+- **根因**：`metrics.jitter` 取相邻两条 plan 在后一条 plan 时刻车体坐标系下的横向差；每次重规划
+  都把路径锚定到已前进的新位姿，差值随两次规划间的位移增长（实测 corr +0.93）。实车还叠加
+  LIO 位姿噪声。
+- **修正**：评判平滑度改用弯道横偏（对 plan）/指令加速度；jitter 只用于同速、同路径对比。
+- **涉及文件**：`ros_ws/tools/replay/metrics.py`
+- **日期**：2026-11-22
+
+## 47. 遥控在位即停栈；接管后云台停在慢扫角，roll 抬起跟随时会追角抖动
+
+- **现象**：起栈/发目标后不久守卫停栈（操作手并未动摇杆）；接管后 roll 抬起状态下遥控驾驶时
+  车抖、前进方向"跟头走"。
+- **根因**：固件 0x04/0x20 只要 SBUS 帧新鲜（≤100 ms）就判遥控接管，不看摇杆是否动作。
+  CRUISE 慢扫 3.14 rad/s，停栈时大 yaw 停在任意角（实测 155°）；roll 抬起时底盘行为是
+  `CHASSIS_FOLLOW_GIMBAL_YAW`（1 kHz、Kp=25 的 joint-nulling 环），会持续追这个误差；
+  收 roll 后走 YAW_HOLD、跟随环被清零 → 抖动消失。
+- **修正/操作**：跑 A/B 期间发射端断电；接管后若要带 roll 驾驶，先用遥控把大 yaw 转回车体正前
+  （joint≈0），或先收 roll 再驾驶。
+- **验证方式**：`/chassis/state.mode` 为 1（FOLLOW）时轮速 13 s 内方向翻转 11 次；
+  收 roll 后抖动消失；上位机 fake 帧/URDF/gimbal_yaw 偏置均未改动。
+- **日期**：2026-11-22/23
+
+## 48. 回放 plant 必须补减速度上限，否则复现不了实车"刹不住"
+
+- **现象**：阶段 54 的贴墙失败在虚拟回放里复现不了（回放规划间距 0.39 m，实车 0.10 m）。
+- **根因**：`plant_v14` 没有减速度上限（实车开环实测 0.9–1.1 m/s²），latency 只有 0.05 s。
+- **修正**：`kinematic_sim.py` 新增 `accel_limit/decel_limit`；`plant_brake1122.json` 取
+  decel 1.1、latency 0.15、lag_tau 0.2。注意回放的车横向仍是理想的，复现不了实车那 0.4 m 偏航外扩。
+- **涉及文件**：`ros_ws/tools/replay/kinematic_sim.py`、`plant_brake1122.json`
+- **日期**：2026-11-22

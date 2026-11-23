@@ -1,0 +1,10 @@
+{
+  "v_gain": 0.7,
+  "wz_gain": 0.6,
+  "lag_tau": 0.45,
+  "latency": 0.05,
+  "deadband_v": 0.0,
+  "deadband_w": 0.0,
+  "frame_yaw_deg": -135.0,
+  "_comment": "Fitted /home/gzu-prink/bags/lab1121_nav_1542: v_gain 0.70, wz_gain 0.60, lag_tau 0.45, latency 0.05; XY RMSE 0.510 m, yaw RMSE 96.9 deg, endpoint 1.111 m. Deadbands 0 (host path)."
+}

@@ -132,9 +132,16 @@ def generate_launch_description():
         map_lifecycle,
         map_to_odom,
         rviz,
+        # All joints fixed: under sim time the URDF chain must come from
+        # /tf_static. With continuous joints robot_state_publisher stamps TF
+        # with /joint_states' time, and a sim-time joint_state_publisher has
+        # no timer ticks while clock_preroll holds the clock -> Nav2 could
+        # never look up gimbal_yaw_fake during lifecycle activation.
         include("sentry_description", "description.launch.py", {
             "use_sim_time": "true",
             "use_rviz": "false",
+            "use_joint_state_publisher": "false",
+            "robot_description_file": os.path.join(HERE, "replay_robot.urdf"),
         }),
         include("pb2025_nav_bringup", "navigation_launch.py", {
             "params_file": LaunchConfiguration("params_file"),

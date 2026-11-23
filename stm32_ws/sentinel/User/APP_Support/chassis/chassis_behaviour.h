@@ -53,6 +53,12 @@ extern void chassis_behaviour_control_set(fp32 *vx_set, fp32 *vy_set, fp32 *angl
   */
 extern void chassis_rc_to_control_vector(fp32 *vx_set, fp32 *vy_set, chassis_move_t *chassis_move_rc_to_vector);
 
+/**
+  * @brief          主机导航（CRUISE / HOLD）是否生效（遥控未接管）
+  * @retval         1: 生效；0: 其他
+  */
+extern uint8_t chassis_host_nav_active(void);
+
 //全局变量，用于存储底盘行为模式
 extern chassis_behaviour_e chassis_behaviour_mode;
 

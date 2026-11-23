@@ -418,8 +418,8 @@ controller_server:
       min_max_sum_error: 1.0
       lookahead_dist: 2.0
       use_velocity_scaled_lookahead_dist: true
-      lookahead_time: 0.7
-      min_lookahead_dist: 0.4  # 增加最小前瞻距离
+      lookahead_time: 0.6
+      min_lookahead_dist: 0.35  # K1（阶段51）：收短前瞻修切弯
       max_lookahead_dist: 1.0
       use_interpolation: true  # 启用插值，使路径更平滑
       use_rotate_to_heading: false
@@ -429,20 +429,26 @@ controller_server:
       # RotationShimController 的参数，pb_omni_pid_pursuit_controller 1.0.4 不声明它们，
       # 写在这里是静默无效的。原地转向角速度由 v_angular_* 决定。
       # 下面两个插件声明了但原先没写（走插件默认值），母工程显式写出，这里补齐：
+      # ---- 2026-11-23 实车 A/B 采用 PX2d（弯道提速组合，详见 docs/execution_and_corner_tuning.md）----
+      # reduction_ratio 0.4→0.6（弯里少减）、max_velocity_scaling_factor_rate 0.9→1.5（出弯恢复快）、
+      # min_approach 0.05→0.25（弯道硬下限 2×0.25=0.5 m/s）。实测去/回：用时 11.1/10.5 s
+      # （PX1 12.1/11.6），弯速 p50 0.63/0.70，0.12 m 内致命格 0 帧；回程弯偏 p90 13.0 cm、
+      # (2.95,−1.28) 有一次 1.9 s 卡顿。更激进的 0.30（下限 0.6）更快但规划间距 0.10 m、破安全门。
+      # 备份：~/nav2_params_px2d.yaml。
       approach_velocity_scaling_dist: 0.6   # 距终点 0.6 m 内按比例减速
-      min_approach_linear_velocity: 0.05    # 减速下限，避免末端爬行
-      v_linear_min: -1.2
-      v_linear_max: 1.2
+      min_approach_linear_velocity: 0.25    # 减速下限，避免末端爬行
+      v_linear_min: -1.4
+      v_linear_max: 1.4
       v_angular_min: -0.8
       v_angular_max: 0.8
       curvature_min: 0.3                                # 低曲率阈值，低于此值不减速。
       curvature_max: 0.7
 
-      reduction_ratio_at_high_curvature: 0.4
+      reduction_ratio_at_high_curvature: 0.6
 
       curvature_forward_dist: 0.7                       # 前向距离，用于曲率计算（对齐母工程 0.7）
       curvature_backward_dist: 0.3                      # 后向距离，用于曲率计算（对齐母工程 0.3）
-      max_velocity_scaling_factor_rate: 0.9             # 速度缩放因子的最大变化率
+      max_velocity_scaling_factor_rate: 1.5             # 速度缩放因子的最大变化率
 
 local_costmap:
   local_costmap:
@@ -665,8 +671,8 @@ velocity_smoother:
     # 10 m/s^2、wz 12 rad/s，都在这些值之上，不构成额外截断。
     # 这三组值必须与 usb_bridge.launch.py 的 max_vx/max_vy/max_wz 同步，
     # 否则会被更紧的一处静默截断（见 docs/parameters.md §4.2）。
-    max_velocity: [1.2, 0.60, 0.8]
-    min_velocity: [-1.2, -0.60, -0.8]
+    max_velocity: [1.4, 0.60, 0.8]
+    min_velocity: [-1.4, -0.60, -0.8]
     max_accel: [2.5, 2.5, 4.0]
     max_decel: [-2.5, -2.5, -4.0]
     odom_topic: "odometry"

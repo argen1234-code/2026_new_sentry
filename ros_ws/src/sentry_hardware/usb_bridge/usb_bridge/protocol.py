@@ -205,7 +205,8 @@ def decode_wheel_state(payload):
         'position_rad': list(values[9:13]),
         'temp_mos_c': list(values[13:17]),
         'temp_motor_c': list(values[17:21]),
-        'torque_mnm': list(values[21:25]),
+        # 2026-11-22 起固件把原“力矩 mNm”4×int16 改填电机电流（mA）。
+        'current_ma': list(values[21:25]),
     }
 
 

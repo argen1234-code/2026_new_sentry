@@ -121,8 +121,8 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "gimbal_spin_rate",
-            default_value="0.375",
-            description="CRUISE/HOLD 下大 yaw 绕世界 yaw 的慢扫角速度，rad/s（物理逆时针为正；0.375=21.5°/s）",
+            default_value="3.14",
+            description="CRUISE/HOLD 下大 yaw 绕世界 yaw 的扫描角速度，rad/s（物理逆时针为正；3.14=180°/s，2 s/圈，与北极熊默认一致）",
         ),
         DeclareLaunchArgument(
             "enable_decision",

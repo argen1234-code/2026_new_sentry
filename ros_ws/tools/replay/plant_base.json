@@ -1,0 +1,12 @@
+{
+  "v_gain": 0.7,
+  "wz_gain": 0.6,
+  "lag_tau": 0.3,
+  "latency": 0.05,
+  "deadband_v": 0.0,
+  "deadband_w": 0.0,
+  "frame_yaw_deg": -135.0,
+  "cmd_scale": 1.5,
+  "cmd_max": 1.4,
+  "_comment": "Fitted /home/gzu-prink/bags/lab1121_base_1827: v_gain 0.70, wz_gain 0.60, lag_tau 0.30, latency 0.05; XY RMSE 0.634 m, yaw RMSE 95.3 deg, endpoint 0.843 m. Deadbands 0 (host path)."
+}

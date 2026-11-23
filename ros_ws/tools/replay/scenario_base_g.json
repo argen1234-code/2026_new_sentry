@@ -1,0 +1,37 @@
+{
+  "_comment": "Same recording as scenario_base.json, but init = map->base pose at the goal-issue instant (t=17.06 s), not the bag's first TF sample. The robot stood still while LIO's odom->base drifted ~0.15 m (bag t=0: 0.108,-0.252; t=17.06: 0.009,-0.127; map->odom constant at -0.2535 rad). Replay with the first sample puts the robot 0.15 m away from where the real planner saw it and misses the 0.10 m wall clip at (3.63,-0.32).",
+  "bag": "/home/gzu-prink/bags/lab1121_base_1827",
+  "map": "/home/gzu-prink/2026_new_sentry/ros_ws/src/sentry_navigation/pb2025_nav_bringup/map/reality/lab_1121.yaml",
+  "map_odom": {
+    "x": -0.0066,
+    "y": 0.0449,
+    "z": 0.0777,
+    "yaw": -0.2535
+  },
+  "map_odom_z_range": [
+    0.0,
+    0.0919
+  ],
+  "init": {
+    "x": 0.009,
+    "y": -0.127,
+    "yaw": 0.1027
+  },
+  "goals": [
+    {
+      "t": 17.06,
+      "x": 5.109,
+      "y": -0.44,
+      "yaw": 0.0
+    }
+  ],
+  "plan_switches": [
+    [
+      17.07,
+      5.125,
+      -0.425,
+      0.0
+    ]
+  ],
+  "duration_s": 39.35
+}

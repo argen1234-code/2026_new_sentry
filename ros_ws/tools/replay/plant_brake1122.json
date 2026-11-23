@@ -1,0 +1,15 @@
+{
+  "v_gain": 0.55,
+  "wz_gain": 0.6,
+  "lag_tau": 0.2,
+  "latency": 0.15,
+  "deadband_v": 0.0,
+  "deadband_w": 0.0,
+  "frame_yaw_deg": -135.0,
+  "cmd_scale": 1.5,
+  "cmd_max": 1.4,
+  "v_max": 1.3,
+  "accel_limit": 3.0,
+  "decel_limit": 1.1,
+  "_comment": "1.4 base-speed plant + stage-56 measured dynamics: decel 1.1 m/s^2 (open-loop stop 0.22-0.26 m from 0.65-0.70), command latency 0.15 s (wheel-level lag 0.16-0.26), lag_tau lowered to 0.2 to avoid double-counting the brake ramp. Command chain unchanged: speed_scale 1.5, bridge clamp 1.4, chassis top 1.3."
+}

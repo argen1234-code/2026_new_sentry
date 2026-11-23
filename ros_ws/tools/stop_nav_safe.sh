@@ -19,6 +19,7 @@ kill_nav() {
     pkill "$sig" -f '[r]obot_state_publisher'
     pkill "$sig" -f '[s]tatic_transform_publisher'
     pkill "$sig" -f '[m]ap_saver'
+    pkill "$sig" -f '[m]ap_server'
     pkill "$sig" -f '[j]oy_node'
     pkill "$sig" -f '[r]viz2'
     # 系统安装的节点不在 $WS/install/ 下，必须按进程名补杀，否则残留的
@@ -33,7 +34,7 @@ sleep 0.8
 kill_nav -KILL
 sleep 0.5
 echo "导航栈已退出（未对 roll 做任何动作）。"
-left_pat="$WS/install/|[r]obot_state_publisher|[s]tatic_transform_publisher|[r]viz2|[s]lam_toolbox|[p]ointcloud_to_laserscan|[l]ifecycle_manager"
+left_pat="$WS/install/|[r]obot_state_publisher|[s]tatic_transform_publisher|[r]viz2|[s]lam_toolbox|[p]ointcloud_to_laserscan|[l]ifecycle_manager|[m]ap_server"
 left=$(pgrep -af "$left_pat" | grep -v -E 'pgrep|grep' | wc -l)
 if [ "$left" -gt 0 ]; then
     echo "警告：仍有 $left 个残留进程："

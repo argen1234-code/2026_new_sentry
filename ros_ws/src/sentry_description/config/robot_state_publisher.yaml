@@ -8,5 +8,9 @@ robot_state_publisher:
 # 未收到数据时所有关节默认为 0。关节名见 urdf/robot.urdf。
 joint_state_publisher:
   ros__parameters:
+    # 回放台必须与 robot_state_publisher 同用仿真时钟：robot_state_publisher
+    # 用 /joint_states 的 header.stamp 给 TF 盖戳，joint_state_publisher 若在
+    # 墙上时钟，整条 URDF 链的 TF 都是墙钟时间，Nav2 在 sim time 下永远查不到。
+    use_sim_time: false
     rate: 200
     source_list: ["serial/joint_states_raw"]

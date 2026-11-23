@@ -125,9 +125,26 @@ class KinematicSim(Node):
         return c * cx + s * cy, -s * cx + c * cy
 
     def _actuate(self, vx, vy, wz, dt):
+        # 等效主机侧 speed_scale / 钳位：与 cmd_vel_to_unified 同顺序
+        # （先乘 scale，再逐轴钳位，再进死区/增益）。
+        scale = float(self.plant.get("cmd_scale", 1.0))
+        if scale != 1.0:
+            vx *= scale
+            vy *= scale
+        cap = float(self.plant.get("cmd_max", 0.0))
+        if cap > 0.0:
+            vx = max(-cap, min(cap, vx))
+            vy = max(-cap, min(cap, vy))
         vx, vy = self._apply_deadband(vx, vy)
+        # 底盘最高速饱和（实测 ~1.3 m/s）；0=关闭
+        vmax = float(self.plant.get("v_max", 0.0))
         vx *= float(self.plant.get("v_gain", 1.0))
         vy *= float(self.plant.get("v_gain", 1.0))
+        if vmax > 0.0:
+            n = math.hypot(vx, vy)
+            if n > vmax:
+                vx *= vmax / n
+                vy *= vmax / n
         dw = float(self.plant.get("deadband_w", 0.0))
         if abs(wz) < dw:
             wz = 0.0
@@ -135,8 +152,27 @@ class KinematicSim(Node):
         tau = float(self.plant.get("lag_tau", 0.0))
         if tau > 0.0:
             a = min(1.0, dt / tau)
-            return self.vx + (vx - self.vx) * a, self.vy + (vy - self.vy) * a, self.wz + (wz - self.wz) * a
-        return vx, vy, wz
+            nx = self.vx + (vx - self.vx) * a
+            ny = self.vy + (vy - self.vy) * a
+            nwz = self.wz + (wz - self.wz) * a
+        else:
+            nx, ny, nwz = vx, vy, wz
+        # 速度矢量变化率限制：实测制动约 0.9-1.1 m/s^2（阶段56开环），
+        # 而速度环加速约 3 m/s^2。目标变慢（含反向）用 decel_limit，
+        # 加速用 accel_limit；0=关闭。放在 lag 之后，等价于"车跟不上指令"。
+        rate = 0.0
+        if math.hypot(nx, ny) < math.hypot(self.vx, self.vy):
+            rate = float(self.plant.get("decel_limit", 0.0))
+        else:
+            rate = float(self.plant.get("accel_limit", 0.0))
+        if rate > 0.0:
+            dx, dy = nx - self.vx, ny - self.vy
+            delta = math.hypot(dx, dy)
+            max_delta = rate * dt
+            if delta > max_delta and delta > 1e-9:
+                k = max_delta / delta
+                nx, ny = self.vx + dx * k, self.vy + dy * k
+        return nx, ny, nwz
 
     # ---------------------------------------------------------------- step
 

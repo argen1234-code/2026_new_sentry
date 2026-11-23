@@ -10,5 +10,7 @@ uint16 fault_flags
 float32[4] speed_mps
 float32[4] position_rad
 float32[4] torque_nm
+# 电机实测电流（A，C620 转矩电流反馈；2026-11-22 起由 0x83 原力矩字段回传）
+float32[4] current_a
 uint8[4] temp_mos_c
 uint8[4] temp_motor_c

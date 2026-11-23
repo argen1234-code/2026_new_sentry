@@ -56,7 +56,7 @@ def test_decode_wheel_state_roundtrip():
     assert state['position_rad'] == pytest.approx([1.0, -2.0, 3.0, -4.0])
     assert state['temp_mos_c'] == [31, 32, 33, 34]
     assert state['temp_motor_c'] == [41, 42, 43, 44]
-    assert state['torque_mnm'] == [100, -200, 300, -400]
+    assert state['current_ma'] == [100, -200, 300, -400]
 
 
 def test_decode_imu_state_roundtrip():

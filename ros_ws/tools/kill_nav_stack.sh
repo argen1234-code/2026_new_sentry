@@ -17,6 +17,7 @@ kill_nav() {
     pkill "$sig" -f '[r]obot_state_publisher'
     pkill "$sig" -f '[s]tatic_transform_publisher'
     pkill "$sig" -f '[m]ap_saver'
+    pkill "$sig" -f '[m]ap_server'
     pkill "$sig" -f '[j]oy_node'
     pkill "$sig" -f '[r]viz2'
     # 系统安装的节点不在 $WS/install/ 下，必须按进程名补杀，否则残留的

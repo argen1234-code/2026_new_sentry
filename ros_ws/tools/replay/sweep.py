@@ -44,7 +44,8 @@ def main():
     ap.add_argument("--defs", default=os.path.join(rv.HERE, "variants.yaml"))
     ap.add_argument("--scenario", default="scenario_a.json")
     ap.add_argument("--bag", default=None)
-    ap.add_argument("--plant", default="measured", choices=["measured", "ideal"])
+    ap.add_argument("--plant", default="measured",
+                    help="measured | ideal | path to a fitted plant JSON")
     ap.add_argument("--no-crop", dest="crop", action="store_false")
     ap.add_argument("--map", default=None,
                     help="costmap yaml; defaults to the scenario's own 'map' key")

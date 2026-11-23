@@ -351,10 +351,12 @@ extern "C" {
 #define CHASSIS_FF_STATIC_CURRENT         40.0f              // 静摩擦前馈电流，单位 电流命令计数
 #define CHASSIS_FF_STATIC_SPEED_EPS       0.05f              // 静摩擦平滑速度阈值，单位 m/s
 #define CHASSIS_BRAKE_FRICTION_FF_SCALE   0.0f               // 制动状态摩擦前馈保留比例
+#define CHASSIS_HOST_NAV_FRICTION_FF_SCALE 6.0f              // 主机导航(模式3/4)摩擦前馈倍数，补偿低速死区；遥控路径保持1.0
 #define CHASSIS_BRAKE_FF_CURRENT_A        0.0f               // 制动状态固定制动前馈电流，单位 A
 #define CHASSIS_BRAKE_FF_SPEED_EPS        0.005f             // 制动前馈方向平滑速度阈值，单位 m/s
 #define CHASSIS_BRAKE_ENTER_SPEED_EPS     0.02f              // 制动进入实测轮速阈值，单位 m/s
 #define CHASSIS_BRAKE_RELEASE_SPEED_EPS   0.01f              // 制动释放实测轮速阈值，单位 m/s
+#define CHASSIS_BRAKE_CURRENT_EXTRA_A     0.0f               // 制动时单电机基础限流的额外量，单位 A（0=不启用；需裁判系统功率余量确认）
 
 /* ========================= MIT 协议参数范围 ========================= */
 #define P_MIN                              -3.14159f    // 位置映射下限（rad），与电机端 PMAX 对应

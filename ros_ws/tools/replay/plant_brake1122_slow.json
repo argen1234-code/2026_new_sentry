@@ -1,0 +1,15 @@
+{
+  "v_gain": 0.55,
+  "wz_gain": 0.6,
+  "lag_tau": 0.3,
+  "latency": 0.25,
+  "deadband_v": 0.0,
+  "deadband_w": 0.0,
+  "frame_yaw_deg": -135.0,
+  "cmd_scale": 1.5,
+  "cmd_max": 1.4,
+  "v_max": 1.3,
+  "accel_limit": 3.0,
+  "decel_limit": 0.8,
+  "_comment": "Boundary-slow variant of plant_brake1122 (stage 57): decel 0.8 m/s^2, latency 0.25 s, lag_tau 0.3 - the slowest end of the measured ranges (stop 0.22-0.26 m from 0.65-0.70, wheel lag 0.16-0.26). Used once to test whether the replay can reproduce the real off-plan excursion; not a fitted model."
+}
