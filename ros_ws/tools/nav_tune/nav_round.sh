@@ -22,6 +22,7 @@ BX=${4:--0.15}; BY=${5:-0.46}
 YAW=${YAW:--1.174}
 REFX=${REFX:--0.05}; REFY=${REFY:--0.05}
 REFYAW=${REFYAW:--1.18}   # 起点朝向（沿走廊），偏差超 0.20 rad 也判不过
+NAV_MODE=${NAV_MODE:-4}   # 4=CRUISE（只平移）；3=HOLD（哨兵：小陀螺+扫描）
 LOG=/tmp/${RUN}_real.log
 export TOOLS=$PWD/tools/nav_tune
 : > "$LOG"
@@ -47,15 +48,16 @@ fi
 nohup ros2 launch sentry_bringup sentry.launch.py \
   slam:=false chassis_transport:=usb enable_motion:=true \
   enable_referee:=false enable_decision:=false \
-  auto_lift_roll:=true auto_nav_ready:=true gimbal_spin_rate:=3.14 \
+  auto_lift_roll:=true auto_nav_ready:=true gimbal_spin_rate:=3.14 nav_mode:=4 \
   visualization:=headless \
   map:=$PWD/src/sentry_navigation/pb2025_nav_bringup/map/reality/lab_1124.yaml \
   prior_pcd_file:=$PWD/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1124.pcd \
   > "$LOG" 2>&1 &
 
-for i in $(seq 1 90); do grep -q "切模式 4" "$LOG" && break; sleep 1; done
-grep -q "切模式 4" "$LOG" || { echo "NO MODE4 IN 90 s -> ABORT"; tail -20 "$LOG"; exit 1; }
-echo "mode4 $(date +%T)"
+MODE_PAT="切模式 CRUISE"   # 2026-11-24 起桥日志带模式名（"切模式 CRUISE(4，只平移)"）
+for i in $(seq 1 90); do grep -q "$MODE_PAT" "$LOG" && break; sleep 1; done
+grep -q "$MODE_PAT" "$LOG" || { echo "NO $MODE_PAT IN 90 s -> ABORT"; tail -20 "$LOG"; exit 1; }
+echo "$MODE_PAT $(date +%T)"
 sleep 3   # 2026-11-23：8→3 s，锚点/TF 门槛才是能否发目标的判据
 
 if grep -q "定位状态 DEGRADED" "$LOG"; then
@@ -79,6 +81,14 @@ if ! echo "$tfout" | grep -q "ok 1" || [ "${FORCE_INIT:-0}" = "1" ]; then
     echo "$tfout" | grep -q "ok 1" && break
   done
   echo "$tfout" | grep -q "ok 1" || { echo "ANCHOR/TF STILL OFF -> ABORT"; exit 1; }
+fi
+
+# 阶段 67：先重定位成功，再开小陀螺（NAV_MODE=3 时）
+if [ "$NAV_MODE" = "3" ]; then
+  echo "anchor ok -> switch to HOLD(3) $(date +%T)"
+  ros2 topic pub --once /host_mode std_msgs/msg/Int32 "{data: 3}" >/dev/null 2>&1
+  sleep 3
+  grep -q "主机模式 3 未到位" "$LOG" && echo "WARN: 切 HOLD 后固件模式未确认"
 fi
 
 TOPICS="/unified_cmd /chassis/state /usb_bridge/state /tf /tf_static /odometry /plan /cmd_vel /cmd_vel_controller /cmd_vel_nav2_result /lookahead_point /global_costmap/costmap /local_costmap/costmap /goal_pose /terrain_map /terrain_map_ext /diagnostics /gimbal/state /behavior_tree_log"

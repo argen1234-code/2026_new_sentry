@@ -13,7 +13,7 @@
 | 参数 | 当前值 | 说明 |
 |---|---|---|
 | `max_vx` / `max_vy` / `max_wz` | `1.4` / `1.2` / `1.3` | 超限直接钳位（`usb_bridge.launch.py` 同值）；上游 `velocity_smoother` 另有 `[1.4, 0.60, 0.8]` 的限幅（2026-11-22 V1 定档） |
-| `speed_scale` | `1.5` | 旋转后、钳位前生效，补偿中低指令的实速（2026-11-22 标定：稳态增益 0.62–0.69） |
+| `speed_scale` | `1.7` | 旋转后、钳位前生效，补偿中低指令的实速（2026-11-22 标定稳态增益 0.62–0.69 → 原 1.5；2026-11-24 阶段65 E6 实车采用 1.7：弯速 +10%、`max_vy` 钳位约 1% 样本、0.12 m 安全门 0 帧） |
 | `frame_yaw` | `-2.356194490192345`（−135°） | **仅 HOLD(模式 3)**：驻守时固件内部按相对角旋转，主机只补轮系安装角。历史 −45° 见 [`pitfalls.md`](pitfalls.md) #1 |
 | `cruise_frame_yaw` | `1.5707963267948966`（+90°） | **仅 CRUISE(模式 4)**：`yaw = cruise_frame_yaw + 关节角`（fake 变换已转过一次云台角）。2026-11-21 回放标定，见 [`pitfalls.md`](pitfalls.md) #41 |
 | `sign_wz` | `1.0` | 自转符号；固件已单独处理 wz 取负，这里不要再翻 |
@@ -89,6 +89,12 @@
 | `map_frame` / `odom_frame` | `map` / `odom` | `map→odom` 由本节点发布 |
 | `base_frame` / `lidar_frame` | `base_footprint` / `front_mid360` | 先验 PCD 会乘该外参，比对残差时必须用同一变换 |
 | `init_pose` | `[0,0,0, 0,0,0]` | 起始位姿假设**车就在地图原点**；停在别处启动会先给一个错误的 `map→odom`，随后靠点云收敛 |
+| `min_inlier_ratio` / `_recovery` | `0.60` / `0.85` | 配准验收；恢复路径用强门限 |
+| `max_correction_trans` / `_yaw` | `0.30` m / `0.20` rad | 单次修正上限；关掉朝向闸门曾放行 0.28 rad 错位姿上路撞车（2026-11-24） |
+| `degraded_after_rejects` | `6` | 连续拒绝 ≈3 s 进 DEGRADED（冻结 `map→odom`） |
+| `init_max_shift` / `_yaw` | `0.60` m / `0.25` rad | 手动初值验收：注册结果必须贴近给定初值，否则拒绝（初值只作种子） |
+| `startup_hold_dist` / `_time` / `_max_trans` | `1.5` m / `8.0` s / `0.12` m | 启动保持：接受手动锚点后先只接受小修正（见 `localization_startup_fix.md`） |
+| `robot_base_frame` | `gimbal_yaw` | **手动初值合成已改用 `base_frame`（base_footprint）**：`gimbal_yaw` 随云台慢扫旋转，曾把手动初值拧 ~95°（踩坑 #60） |
 
 定位模式下没有 `slam_toolbox`，因此 **`/obstacle_scan` 没有任何订阅者**，
 RViz 里该显示项为空是正常现象，不影响 GICP 与 Nav2。
@@ -107,14 +113,14 @@ RViz 里该显示项为空是正常现象，不影响 GICP 与 Nav2。
 | local 来源 | `terrain_map`，5.0 m | 随母工程 |
 | global 来源 | `terrain_map_ext`，10.0 m | 随母工程 |
 | `obstacle_min_range` | `0.2` m | 车体附近的点不可靠 |
-| `inflation_layer` | `cost_scaling_factor: 4.0`，`inflation_radius: 0.70` | **⚠ 与 2026-10-24 定案（3.0 / 1.04）不一致**：2026-11-12 的 "轮速里程计融合" 提交把值改回 0.70/4.0 但注释没改（注释仍写 `0.26+3×0.26=1.04`）。需确认哪个是预期，见下方"待确认" |
+| `inflation_layer` | `cost_scaling_factor: 3.0`，`inflation_radius: 1.04` | 2026-11-24 阶段65 E6 恢复 2026-10-24 定案值（居中）：车心到墙 p50 0.90 m、过弯时间与基线持平；窄口 0.62 m 下 0.55 会吃掉 10 cm 余量（踩坑 #62） |
 | 全局 `rolling_window` | `30 × 30` m | 地图较薄时覆盖大范围；母工程用整张静态图 |
 
-**待确认（2026-11-23 审查发现）**：`inflation_radius` / `cost_scaling_factor` 在
-2026-10-24 定案为 `1.04 / 3.0`（理由见 §4.3：0.26 内切圈 + 3×0.26 膨胀带，让 Theta* 在走廊居中），
-但 2026-11-12 的 `f0999fa`（提交信息是"轮速里程计融合"，与膨胀层无关）把两处都改成了 `0.70 / 4.0`，
-且原注释未动（注释仍按 `0.26+3×0.26=1.04` 推导）。**当前实际生效的是 0.70 / 4.0**。
-大概率是误改；恢复 `1.04/3.0` 会改变走廊居中/贴墙行为，属调参改动，**需单独批准并在实车上 A/B**。
+**已解决（2026-11-24）**：`inflation_radius` / `cost_scaling_factor` 在 2026-10-24 定案为 `1.04 / 3.0`
+（理由见 §4.3：0.26 内切圈 + 3×0.26 膨胀带，让 Theta* 在走廊居中），但 2026-11-12 的 `f0999fa`
+把两处改成了 `0.70 / 4.0` 且注释未动。2026-11-24 阶段 65 实车 A/B 后恢复 `1.04 / 3.0`（E6 采用）：
+车心到墙 p50 0.86→0.90 m、0.12 m 致命格 0 帧、过弯时间与基线持平；同轮对比 `0.55` 会把墙距压到
+0.36–0.40 m（小于车体外接圆 0.386 m），`0.62` 是安全拐点。详见踩坑 #62。
 
 ### 4.2 规划与跟踪
 
@@ -124,7 +130,7 @@ RViz 里该显示项为空是正常现象，不影响 GICP 与 Nav2。
 | `allow_unknown` | 未显式设置 | 由 Theta* 插件默认（true）生效；配置文件里没有这一项 |
 | `w_traversal_cost` | `10.0` | 越大越远离内切区 |
 | `FollowPath` 速度上限 | `1.4` m/s / `0.8` rad/s | `v_linear_±1.4`、`v_angular_±0.8`（2026-11-22 V1 定档） |
-| `lookahead_dist` | `2.0` m（**未用**） | 启用 `use_velocity_scaled_lookahead_dist` 后由 `实速×0.6` 决定，钳位 `[0.35, 1.0]`（`lookahead_time 0.6` / `min 0.35` / `max 1.0`） |
+| `lookahead_dist` | `2.0` m（**未用**） | 启用 `use_velocity_scaled_lookahead_dist` 后由 `实速×lookahead_time` 决定，钳位 `[min, 1.0]`。2026-11-24 阶段64 C4 采用 **`lookahead_time 0.70` / `min_lookahead_dist 0.45`**（过弯 4.46→3.75 s/腿、弯内横偏 p90 反而从 17.3 降到 11.9–14.0 cm） |
 | `xy_goal_tolerance` / `yaw_goal_tolerance` | `0.2` m / `6.28` rad | yaw 等于不限；**i15/i16 受此口径支配**（见 `execution_and_corner_tuning.md` §7.3） |
 | `curvature_min` / `curvature_max` | `0.3` / `0.7` | 低于 min 不减速，高于 max 按 reduction_ratio 降速 |
 | `curvature_forward_dist` / `_backward_dist` | `0.7` / `0.3` m | 曲率估计窗口，对齐母工程 |

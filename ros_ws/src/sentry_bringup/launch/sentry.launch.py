@@ -120,6 +120,11 @@ def generate_launch_description():
             description="干跑：底盘平移量不下发（云台照常），用于不动车录包验证控制量",
         ),
         DeclareLaunchArgument(
+            "nav_mode",
+            default_value="4",
+            description="auto_nav_ready 就绪后进入的主机模式：3=HOLD(哨兵，小陀螺+扫描)，4=CRUISE(只平移)",
+        ),
+        DeclareLaunchArgument(
             "gimbal_spin_rate",
             default_value="3.14",
             description="CRUISE/HOLD 下大 yaw 绕世界 yaw 的扫描角速度，rad/s（物理逆时针为正；3.14=180°/s，2 s/圈，与北极熊默认一致）",
@@ -186,6 +191,7 @@ def generate_launch_description():
             "enable_motion": LaunchConfiguration("enable_motion"),
             "auto_lift_roll": LaunchConfiguration("auto_lift_roll"),
             "auto_nav_ready": LaunchConfiguration("auto_nav_ready"),
+            "nav_mode": LaunchConfiguration("nav_mode"),
             "dry_run": LaunchConfiguration("dry_run"),
             "gimbal_spin_rate": LaunchConfiguration("gimbal_spin_rate"),
         }, condition=LaunchConfigurationEquals("chassis_transport", "usb")),

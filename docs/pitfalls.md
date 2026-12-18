@@ -911,3 +911,84 @@
   `sentry_localization_bringup/config/small_gicp.yaml`、`ros_ws/tools/loc/`
 - **验证方式**：定位回放台场景 S1（静止起点）复现 + `loc_scorecard.py` 指标对比
 - **日期**：2026-11-23
+
+## 59. i5（过弯平滑 P95|dω/dt|）在本车是空转指标：CRUISE 下 ω 指令到不了底盘
+
+- **现象**：i5 常年 1.6–2.1 波动，与速度带相关；调 `rotation_kp/kd`、`v_angular_max`、
+  smoother 角加速度只让 i5 数字变化，实车运动无任何改变。
+- **根因**（三源核实）：
+  1. `usb_bridge/cmd_vel_to_unified.py:528-534`：CRUISE 且 `gimbal_spin_rate≠0` 时 `wz` 被整个
+     覆盖为云台慢扫转速，"路径自己的 wz 不下发"；
+  2. 录包 `/unified_cmd.wz_mdeg_s` 全程恒为 179910 mdeg/s（=3.14 rad/s 慢扫），
+     而控制器 `/cmd_vel_controller` 原始 ω 有 44.9% 样本顶在 0.8 上限、每 33 ms 整幅 ±1.6 反转；
+  3. 固件 `legacy_proto.h:90`："4 CRUISE：底盘 YAW_HOLD 只平移"；
+     `chassis_control.c:433-450` 在 CRUISE 下航向控制直接 `return 0.0f`。
+  实测：移动样本 `|行驶方向 − 底盘朝向|` 中位 89°、P95 172°，底盘实际角速度 P95 仅 0.32 rad/s。
+- **修正**：`nav_score.py` 把 i5 标 N/A（权重 0），新增 **i20 过弯段速度 p50**（权重 9），
+  并新增 `tools/nav_tune/segment_time.py` 过弯秒表（弧长投影、弯区间固定取自参考包）。
+- **验证方式**：同参数下 i5 随机波动而不影响过弯秒表；旋转类参数 A/B 结果全部落回噪声带。
+- **日期**：2026-11-24
+
+## 60. 手动初值用 `gimbal_yaw` 合成 → 种子被云台关节角拧 ~95°，起跑滑位/撞车
+
+- **现象**：起跑锚点反复落在 0.6–2.7 m 外且朝向差 85–100°；一次带 28° 朝向误差通过
+  位置门后上路撞车。回放里"正确的"手动初值也稳定偏离 1.2–1.7 m。
+- **根因**：`small_gicp_relocalization.cpp` 的 `initialPoseCallback` 用
+  `lookupTransform(robot_base_frame_, …)` 合成 `T_map_odom`，而配置 `robot_base_frame: gimbal_yaw`；
+  `gimbal_yaw` 挂在 `gimbal_big_yaw`（导航慢扫 3.14 rad/s）之下，相对 odom 的 yaw 是时变的。
+  诊断日志实测 `T_base_odom yaw = −94.55° → −97.56°`。
+- **修正**：改用 `base_frame_`（`base_footprint`，时间不变）合成：
+  `T_map_odom = T_map_base_footprint · T_base_footprint_odom`。
+- **验证方式**：回放 S6 `T_base_odom yaw` 由 −94.55° 变为 −6.71°，手动初值 inlier 1.00 被接受；
+  实车锚点 dev 0.09 m / 朝向 0.08 rad。详见 `docs/localization_startup_fix.md`。
+- **日期**：2026-11-24
+
+## 61. 手动初值只当种子会锁死局部极小：需要"贴近初值"验收 + 启动保持
+
+- **现象**：关闭全部验收（对齐北极熊"全接受"）后，0.5 rad 朝向错的位姿被直接接受并上路；
+  恢复 `max_correction` 后又出现"初值 inlier 0.93 但 converged=0 被拒、错锚留在原地"。
+- **根因**：① 手动初值只被当作 GICP 种子，注册落点若在 0.7–1.7 m 外仍按 inlier 接受为新锚点，
+  之后指向真值的修正全被 0.30 m 闸门拒掉 → 连续拒绝 → DEGRADED；② 手动初值分支要求
+  `converged`，与连续跟踪路径的 `converged || inlier ≥ recovery` 不一致。
+- **修正**：手动初值分支与连续路径同判据；再加"注册必须贴近初值"
+  （`init_max_shift 0.60 m / 0.25 rad`）；通过后**锚点取用户位姿**；随后启动保持
+  （1.5 m / 8 s 内只接受 ≤0.12 m）。关掉 `max_correction_yaw` 的做法已回退。
+- **验证方式**：回放 S5（偏 0.5 m）被拒且系统 PASS；S6（贴近真值）接受并走完启动保持；
+  修复前 S5b 为 FAIL（DEGRADED 23 帧、连续拒绝 20）。
+- **日期**：2026-11-24
+
+## 62. 过弯时间是"安全余量"的直接兑换：膨胀 0.55 吃掉 10 cm 墙距，叠加提速会撞
+
+- **现象**：`inflation 0.55` 把过弯拉到 3.40 s/腿（−10%）、路径 −5%，但车心到墙最小间距
+  从 0.46–0.49 m 降到 **0.36–0.40 m**（车体外接圆半径 0.386 m）；再叠加 `speed_scale 1.7`
+  的组合轮出现 **车体中心格致命 1 帧**（医生判 FAIL）。
+- **根因**：CRUISE 下底盘航向不受控，窄口里车体可能以任意角度进入；代价地图按内切半径判定
+  不会报警，但外接圆已经越过。
+- **修正/结论**：过弯安全判据应改成"车心到墙 ≥ 外接圆 0.386 m + 余量"（本文档实测以 0.42 m 为门）；
+  `0.62` 是这条曲线上的拐点（墙距回到 0.47–0.50 m、0.12 m 致命格 0）；`1.04/3.0` 居中配置
+  墙距最好（p50 0.90 m）但过弯时间与基线持平。
+- **验证方式**：`tools/nav_tune/scan_score.py` 与 2D 地图占用格独立量墙距；
+  `doctor.py --contact-radius 0.12` 判车心致命格。
+- **日期**：2026-11-24
+
+## 63. 电池随时间衰减会污染跨时间 A/B（直道速度 0.68→0.49）
+
+- **现象**：同一晚上 00:28→02:16 的四次实车运行，直道速度 p50 单调下滑 0.68→0.61→0.56→0.49，
+  弯道速度却略升；按 i3 比较会把后跑的配置全部判为"更慢"。
+- **根因**：电池电压下降导致底盘实际出力下降，与参数无关。
+- **修正**：跨轮比较只用**同轮 a/b** 或**过弯秒表/弯内横偏**等与速度带弱相关的指标；
+  严格的 A/B 应"基线↔候选背靠背交错跑"（需要额外的起栈/重参数）。
+- **验证方式**：直道/弯道速度分开统计的斜率对比（本文数据）。
+- **日期**：2026-11-24
+
+## 64. BT 里 `SmoothPath` 放在 PipelineSequence 中只平滑一次（每条腿）
+
+- **现象**：接入 SimpleSmoother 后日志只有 4 次 `Received a path to smooth`（每条腿 1 次），
+  而规划器 2.2 Hz 重规划；整条腿跟的是开局旧路径，i3 −17%。
+- **根因**：`SmoothPath` 与 `ComputePathToPose` 同级放在 `PipelineSequence` 下，
+  BT action 节点成功后不再重发；必须与规划器一起放进 `RateController` 的 `Sequence` 内。
+- **修正**：`<RateController hz="3"><Sequence><ComputePathToPose/><SmoothPath/></Sequence></RateController>`。
+  但实测（C1b）即使按 3 Hz 平滑，SimpleSmoother 会把尖角摊成弧、曲率 >0.7 的弧长变长，
+  控制器减速更久、整趟更慢（i3 0.655→0.509）→ **路径平滑这条路否决**。
+- **验证方式**：日志平滑请求次数、i3、过弯秒表。
+- **日期**：2026-11-24

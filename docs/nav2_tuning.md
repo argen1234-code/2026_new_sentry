@@ -289,6 +289,24 @@ i3 在 0.50–0.63 m/s、i5 1.61–2.07、i6 0.059–0.100、i7 0.175–0.357 �
 - 实车 19 项打分表（`tools/nav_tune/nav_score.py`）的阈值与口径见
   `execution_and_corner_tuning.md` §6，**与本节回放台的合格线不是同一套，不可混用**。
 
+### 口径变更（2026-11-24，阶段 65）
+
+- **i5 标 N/A（权重 0）**：CRUISE 下 Nav2 的 ω 被桥丢弃、底盘不转向，i5 是空转指标
+  （踩坑 #59）。历史 i5 数据只能作"指令层"参考，**不得用于采用/否决**。
+- **新增 i20「过弯段速度 p50」**（权重 9，越大越好，T=0.70 / U=0.45）：弯区固定取自
+  `--route` 参考包（默认第一个包）的 plan 弧长区间，**不随路径改动而缩小**。
+- 过弯时间的首选度量是 `tools/nav_tune/segment_time.py`（弧长投影秒表），
+  与 `corner_score.py`（弯内横偏/弯速/净空）配套使用。
+
+### 相关工具（2026-11-24 新增）
+
+| 工具 | 用途 |
+|---|---|
+| `tools/nav_tune/segment_time.py` | 过弯秒表：目标包轨迹投影到参考包各腿 plan 弧长，弯区间内累计用时/速度 |
+| `tools/nav_tune/scan_score.py` | 独立于 GICP 的扫描对地图打分（候选位姿 mean/p90/命中率），用于验证起跑位姿 |
+| `tools/nav_tune/tf_check.py` | 一键锚点检查：位置 dev ≤0.20 m **且** 朝向 dev ≤0.20 rad、`/odometry` vs TF ≤0.30 m |
+| `tools/loc/replay.py` | 定位回放（私有网络命名空间），支持 `manual_init` 注入 `/initialpose`；场景 S1–S6 |
+
 ---
 
 ## 七、已知陷阱（踩过，别再踩）

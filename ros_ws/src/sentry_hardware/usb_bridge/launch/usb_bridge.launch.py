@@ -23,6 +23,8 @@ def generate_launch_description():
                               description='起栈后若检测到 roll 未抬起，自动发送一次抬起请求'),
         DeclareLaunchArgument('auto_nav_ready', default_value='false',
                               description='起栈自动就绪：抬 roll → 大 yaw 到 +90° → 切模式 4'),
+        DeclareLaunchArgument('nav_mode', default_value='4',
+                              description='auto_nav_ready 就绪后进入的主机模式：3=HOLD(哨兵，小陀螺+扫描)，4=CRUISE(只平移)'),
         DeclareLaunchArgument('dry_run', default_value='false',
                               description='干跑：发往 MCU 的底盘平移量清零（云台/模式照常），用于不动车录包验证'),
         DeclareLaunchArgument('gimbal_spin_rate', default_value='3.14',
@@ -70,6 +72,8 @@ def generate_launch_description():
                     LaunchConfiguration('auto_lift_roll'), value_type=bool),
                 'auto_nav_ready': ParameterValue(
                     LaunchConfiguration('auto_nav_ready'), value_type=bool),
+                'nav_mode': ParameterValue(
+                    LaunchConfiguration('nav_mode'), value_type=int),
                 'gimbal_spin_rate': ParameterValue(
                     LaunchConfiguration('gimbal_spin_rate'), value_type=float),
             }],

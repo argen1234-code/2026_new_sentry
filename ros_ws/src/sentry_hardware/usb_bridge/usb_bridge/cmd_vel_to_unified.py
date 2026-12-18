@@ -46,6 +46,9 @@ class CmdVelToUnified(Node):
         self.declare_parameter('auto_lift_roll', False)
         # 起栈自动就绪：等链路 → 抬 roll → 2 s 安全缓冲 → 切模式 4（慢扫）
         self.declare_parameter('auto_nav_ready', False)
+        # auto_nav_ready 就绪后要进入的主机模式：3=HOLD（驻守/小陀螺+扫描），4=CRUISE（只平移）。
+        # 默认 4，行为与旧版完全一致；哨兵模式用 nav_mode:=3 启动。
+        self.declare_parameter('nav_mode', HOST_MODE_CRUISE)
         # 抬起后保持 FOLLOW 的缓冲时间：让 roll 位置机构停稳、固件退出
         # roll_motion_active，之后 CRUISE 的 YAW_HOLD 覆盖才会生效。
         self.declare_parameter('ready_buffer_s', 1.0)
@@ -331,10 +334,15 @@ class CmdVelToUnified(Node):
             if now - self._ready_t0 < buffer_s:
                 return False
             self._ready_state = 3
+            nav_mode = int(self.get_parameter('nav_mode').value)
+            if nav_mode not in (HOST_MODE_HOLD, HOST_MODE_CRUISE):
+                self.get_logger().warn(f'nav_mode={nav_mode} 非法，按 CRUISE(4) 处理')
+                nav_mode = HOST_MODE_CRUISE
             self.set_parameters([rclpy.parameter.Parameter(
-                'host_mode', rclpy.Parameter.Type.INTEGER, HOST_MODE_CRUISE)])
+                'host_mode', rclpy.Parameter.Type.INTEGER, nav_mode)])
+            mode_name = 'HOLD(3，小陀螺+扫描)' if nav_mode == HOST_MODE_HOLD else 'CRUISE(4，只平移)'
             self.get_logger().info(
-                'auto_nav_ready: 安全缓冲结束，切模式 4（慢扫 '
+                f'auto_nav_ready: 安全缓冲结束，切模式 {mode_name}（慢扫 '
                 f'{float(self.get_parameter("gimbal_spin_rate").value):+.2f} rad/s，'
                 f'{max(0.0, float(self.get_parameter("spin_ramp_s").value)):.1f} s 内线性加到）')
             return False
@@ -496,7 +504,12 @@ class CmdVelToUnified(Node):
         #   把速度旋到轮系（Omni_chassis.c），这里只补轮系安装角，
         #   否则云台角会被扣两次。
         if mode == HOST_MODE_HOLD:
-            yaw = float(self.get_parameter('frame_yaw').value)
+            # 阶段67 修正（2026-11-24，实车撞墙后推导）：HOLD 下固件 CHASSIS_VECTOR_SPIN
+            # 已按大 yaw 相对角（= +joint，见 Omni_chassis.c:74/286-305）把速度旋到轮系，
+            # 桥侧只该补**轮系安装角**；CRUISE 已跑通的等价常量是 cruise_frame_yaw(+90°)。
+            # 旧值 frame_yaw(−135°) 是 11-12 标定，11-21 改 gimbal_yaw_sign=-1 后未同步，
+            # 与 CRUISE 相差 225°，表现为边转边走时方向错、撞墙。
+            yaw = float(self.get_parameter('cruise_frame_yaw').value)
         else:
             # 2026-11-21：bridge 的 gimbal_yaw_sign 改为 -1 后 /joint_states 的关节角
             # = 物理逆时针角（以前是负值）。fake_vel_transform 已经按 gimbal 世界 yaw
