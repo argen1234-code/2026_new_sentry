@@ -93,3 +93,7 @@
   - `navi_minco_bit`：北理工追梦 RM2026，ROS 2 Humble + ROGMap + MINCO + SE(2) MPC
   - `HWSentryNav26`：浙大 Hello World RM2026 轮腿哨兵，Jazzy + MINCO + FDDP MPC
   - `工创底盘里程计例程`：外置里程计 + 麦克纳姆底盘的 STM32 例程
+- 母工程**不在 GitHub 仓库内**（`reference/` 被 `.gitignore` 排除）；上游地址、许可证、克隆方式见
+  `docs/parent_projects.md`
+- 接手 agent 的执行细则与已核实事实见 `docs/agent_rules.md`
+
