@@ -59,7 +59,8 @@ private:
   void watchdogCallback();
   void publishDiagnostics();
 
-  bool ensureStatics();
+  bool lookupLidarToBase(const rclcpp::Time & stamp, tf2::Transform & out);
+  bool lookupBaseToRobotBase(tf2::Transform & out);
   Pose2 interpolateWheel(const rclcpp::Time & stamp) const;
   Twist2 twistAt(const rclcpp::Time & stamp) const;
   MotionWindow motionWindow(const rclcpp::Time & stamp) const;
@@ -119,12 +120,6 @@ private:
   bool last_mismatch_{false};
 
   mutable std::mutex mutex_;
-
-  // 静态外参（查不到就不发布，绝不退化成单位阵）
-  tf2::Transform t_lidar_base_;
-  tf2::Transform t_base_gimbal_;
-  double t_base_gimbal_yaw_{0.0};
-  bool have_static_{false};
 
   // LIO 侧状态
   tf2::Transform latest_p_lio_;

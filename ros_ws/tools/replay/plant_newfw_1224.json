@@ -1,0 +1,16 @@
+{
+  "v_gain": 0.53,
+  "wz_gain": 0.6,
+  "lag_tau": 0.15,
+  "latency": 0.1,
+  "deadband_v": 0.05,
+  "deadband_w": 0.25,
+  "deadband_frame": "chassis",
+  "frame_yaw_deg": -135.0,
+  "cmd_scale": 1.7,
+  "cmd_max": 1.4,
+  "v_max": 1.3,
+  "accel_limit": 3.0,
+  "decel_limit": 1.2,
+  "_comment": "lab1224 new firmware speed tune: measured direct gain 0.53 at 0.6/1.0 m/s, bridge speed_scale 1.7, clamps 1.4"
+}

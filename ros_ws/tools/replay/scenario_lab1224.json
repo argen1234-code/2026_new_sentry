@@ -1,0 +1,49 @@
+{
+  "_comment": "Extracted from /home/gzu-printk/bags/fusion_replay_1224_145732 (47.3 s); goals from /goal_pose, cross-checked against /plan endpoint switches.",
+  "bag": "/home/gzu-printk/bags/fusion_replay_1224_145732",
+  "map": "/home/gzu-printk/2026_new_sentry/ros_ws/src/sentry_navigation/pb2025_nav_bringup/map/reality/lab_new_1224.yaml",
+  "map_odom": {
+    "x": 0.0303,
+    "y": 0.025,
+    "z": -0.0262,
+    "yaw": -0.0589
+  },
+  "map_odom_z_range": [
+    -0.035,
+    -0.0111
+  ],
+  "init": {
+    "x": -0.0261,
+    "y": 0.0092,
+    "yaw": 0.201
+  },
+  "goals": [
+    {
+      "t": 3.74,
+      "x": 2.575,
+      "y": 4.375,
+      "yaw": 3.018
+    },
+    {
+      "t": 27.61,
+      "x": 0.075,
+      "y": -0.075,
+      "yaw": 0.193
+    }
+  ],
+  "plan_switches": [
+    [
+      3.74,
+      2.575,
+      4.375,
+      3.018
+    ],
+    [
+      27.61,
+      0.075,
+      -0.075,
+      0.193
+    ]
+  ],
+  "duration_s": 47.31
+}

@@ -114,38 +114,35 @@ WheelOdomFusionNode::WheelOdomFusionNode(const rclcpp::NodeOptions & options)
     odom_frame_.c_str(), base_frame_.c_str());
 }
 
-bool WheelOdomFusionNode::ensureStatics()
+bool WheelOdomFusionNode::lookupLidarToBase(
+  const rclcpp::Time & stamp, tf2::Transform & out)
 {
-  if (have_static_) {
-    return true;
-  }
   try {
-    const auto lidar_to_base = tf_buffer_.lookupTransform(
-      lidar_frame_, base_frame_, tf2::TimePointZero,
+    const auto tf = tf_buffer_.lookupTransform(
+      lidar_frame_, base_frame_, stamp,
       tf2::durationFromSec(tf_lookup_timeout_s_));
-    const auto base_to_gimbal = tf_buffer_.lookupTransform(
-      base_frame_, robot_base_frame_, tf2::TimePointZero,
-      tf2::durationFromSec(tf_lookup_timeout_s_));
-
-    tf2::fromMsg(lidar_to_base.transform, t_lidar_base_);
-    tf2::fromMsg(base_to_gimbal.transform, t_base_gimbal_);
-
-    double roll = 0.0;
-    double pitch = 0.0;
-    double yaw = 0.0;
-    tf2::Matrix3x3(t_base_gimbal_.getRotation()).getRPY(roll, pitch, yaw);
-    t_base_gimbal_yaw_ = yaw;
-
-    have_static_ = true;
-    RCLCPP_INFO(
-      get_logger(), "静态外参已缓存: %s->%s (%.3f, %.3f, %.3f m), %s->%s yaw %.4f rad",
-      lidar_frame_.c_str(), base_frame_.c_str(), t_lidar_base_.getOrigin().x(),
-      t_lidar_base_.getOrigin().y(), t_lidar_base_.getOrigin().z(), base_frame_.c_str(),
-      robot_base_frame_.c_str(), t_base_gimbal_yaw_);
+    tf2::fromMsg(tf.transform, out);
     return true;
   } catch (const tf2::TransformException & ex) {
     RCLCPP_WARN_THROTTLE(
-      get_logger(), *get_clock(), 2000, "静态 TF 查询失败，跳过本次更新: %s", ex.what());
+      get_logger(), *get_clock(), 2000,
+      "动态外参查询失败 %s->%s: %s", lidar_frame_.c_str(), base_frame_.c_str(), ex.what());
+    return false;
+  }
+}
+
+bool WheelOdomFusionNode::lookupBaseToRobotBase(tf2::Transform & out)
+{
+  try {
+    const auto tf = tf_buffer_.lookupTransform(
+      base_frame_, robot_base_frame_, tf2::TimePointZero,
+      tf2::durationFromSec(tf_lookup_timeout_s_));
+    tf2::fromMsg(tf.transform, out);
+    return true;
+  } catch (const tf2::TransformException & ex) {
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 2000,
+      "动态外参查询失败 %s->%s: %s", base_frame_.c_str(), robot_base_frame_.c_str(), ex.what());
     return false;
   }
 }
@@ -321,12 +318,24 @@ void WheelOdomFusionNode::publishPose(
   }
 
   if (publish_odometry_) {
+    tf2::Transform base_to_robot_base;
+    if (!lookupBaseToRobotBase(base_to_robot_base)) {
+      last_output_ = planar;
+      have_output_ = true;
+      return;
+    }
+    double gimbal_roll = 0.0;
+    double gimbal_pitch = 0.0;
+    double base_to_robot_base_yaw = 0.0;
+    tf2::Matrix3x3(base_to_robot_base.getRotation()).getRPY(
+      gimbal_roll, gimbal_pitch, base_to_robot_base_yaw);
+
     nav_msgs::msg::Odometry out;
     out.header.stamp = stamp;
     out.header.frame_id = odom_frame_;
     out.child_frame_id = robot_base_frame_;
 
-    const tf2::Transform odom_to_robot_base = p_3d * t_base_gimbal_;
+    const tf2::Transform odom_to_robot_base = p_3d * base_to_robot_base;
     const auto & origin = odom_to_robot_base.getOrigin();
     out.pose.pose.position.x = origin.x();
     out.pose.pose.position.y = origin.y();
@@ -334,9 +343,8 @@ void WheelOdomFusionNode::publishPose(
     out.pose.pose.orientation = tf2::toMsg(odom_to_robot_base.getRotation());
 
     if (has_twist && sample != nullptr) {
-      // body twist 从 base_footprint 转到 gimbal_yaw（本车 yaw=0）。
-      const double c = std::cos(t_base_gimbal_yaw_);
-      const double s = std::sin(t_base_gimbal_yaw_);
+      const double c = std::cos(base_to_robot_base_yaw);
+      const double s = std::sin(base_to_robot_base_yaw);
       out.twist.twist.linear.x = c * sample->vx + s * sample->vy;
       out.twist.twist.linear.y = -s * sample->vx + c * sample->vy;
       out.twist.twist.angular.z = sample->wz;
@@ -428,14 +436,15 @@ void WheelOdomFusionNode::lioCallback(const nav_msgs::msg::Odometry::SharedPtr m
 {
   std::lock_guard<std::mutex> lock(mutex_);
 
-  if (!ensureStatics()) {
+  const rclcpp::Time stamp(msg->header.stamp);
+  tf2::Transform lidar_to_base;
+  if (!lookupLidarToBase(stamp, lidar_to_base)) {
     return;
   }
 
-  const rclcpp::Time stamp(msg->header.stamp);
   tf2::Transform odom_to_lidar;
   tf2::fromMsg(msg->pose.pose, odom_to_lidar);
-  latest_p_lio_ = odom_to_lidar * t_lidar_base_;
+  latest_p_lio_ = odom_to_lidar * lidar_to_base;
   have_p_lio_ = true;
   lio_stale_ = false;
   lio_hold_ = false;

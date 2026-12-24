@@ -294,11 +294,11 @@ extern "C" {
 #define CHASSIS_RPM_TO_RAD_PER_SEC        0.104719755f       // 电机 rpm 转 rad/s 系数，单位 (rad/s)/rpm
 
 /* ========================= 底盘轮速 PID 与积分清理 ========================= */
-#define CHASSIS_SPEED_PI_KP               2400.0f            // 底盘轮速 PID 比例系数，单位 电流命令计数/(m/s)
-#define CHASSIS_SPEED_PI_KI               45.0f              // 底盘轮速 PID 积分系数，单位 电流命令计数/m
+#define CHASSIS_SPEED_PI_KP               3600.0f            // 底盘轮速 PID 比例系数，单位 电流命令计数/(m/s)
+#define CHASSIS_SPEED_PI_KI               200.0f             // 底盘轮速 PID 积分系数，单位 电流命令计数/m
 #define CHASSIS_SPEED_PI_KD               0.0f               // 底盘轮速 PID 微分系数，单位 电流命令计数/(m/s^2)
 #define CHASSIS_SPEED_PI_MAX_OUT          4800.0f            // 底盘轮速 PID 输出限幅，单位 电流命令计数
-#define CHASSIS_SPEED_PI_MAX_IOUT         650.0f             // 底盘轮速 PID 积分限幅，单位 电流命令计数
+#define CHASSIS_SPEED_PI_MAX_IOUT         2400.0f            // 底盘轮速 PID 积分限幅，单位 电流命令计数
 #define CHASSIS_ZERO_SPEED_I_CLEAR_CYCLES 1U                 // 零输入且轮速归零后立即清理速度 PI 积分
 
 /* ========================= 底盘电流与功率限幅 ========================= */
@@ -353,7 +353,7 @@ extern "C" {
 #define CHASSIS_FF_STATIC_CURRENT         40.0f              // 静摩擦前馈电流，单位 电流命令计数
 #define CHASSIS_FF_STATIC_SPEED_EPS       0.05f              // 静摩擦平滑速度阈值，单位 m/s
 #define CHASSIS_BRAKE_FRICTION_FF_SCALE   0.0f               // 制动状态摩擦前馈保留比例
-#define CHASSIS_HOST_NAV_FRICTION_FF_SCALE 6.0f              // 主机导航(模式3/4)摩擦前馈倍数，补偿低速死区；遥控路径保持1.0
+#define CHASSIS_HOST_NAV_FRICTION_FF_SCALE 12.0f             // 主机导航(模式3/4)摩擦前馈倍数，补偿低速死区；遥控路径保持1.0
 #define CHASSIS_BRAKE_FF_CURRENT_A        0.0f               // 制动状态固定制动前馈电流，单位 A
 #define CHASSIS_BRAKE_FF_SPEED_EPS        0.005f             // 制动前馈方向平滑速度阈值，单位 m/s
 #define CHASSIS_BRAKE_ENTER_SPEED_EPS     0.02f              // 制动进入实测轮速阈值，单位 m/s

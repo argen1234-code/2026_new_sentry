@@ -423,8 +423,8 @@ controller_server:
       min_max_sum_error: 1.0
       lookahead_dist: 2.0
       use_velocity_scaled_lookahead_dist: true
-      lookahead_time: 0.7   # 阶段64 C4：0.6→0.7（C2 的 0.8 提速但切角，取插值）
-      min_lookahead_dist: 0.45  # 阶段64 C4：0.35→0.45
+      lookahead_time: 0.35   # 阶段64 C4：0.6→0.7（C2 的 0.8 提速但切角，取插值）
+      min_lookahead_dist: 0.30  # 阶段64 C4：0.35→0.45
       max_lookahead_dist: 1.0
       use_interpolation: true  # 启用插值，使路径更平滑
       use_rotate_to_heading: false
@@ -440,8 +440,8 @@ controller_server:
       # （PX1 12.1/11.6），弯速 p50 0.63/0.70，0.12 m 内致命格 0 帧；回程弯偏 p90 13.0 cm、
       # (2.95,−1.28) 有一次 1.9 s 卡顿。更激进的 0.30（下限 0.6）更快但规划间距 0.10 m、破安全门。
       # 备份：~/nav2_params_px2d.yaml。
-      approach_velocity_scaling_dist: 0.6   # 距终点 0.6 m 内按比例减速
-      min_approach_linear_velocity: 0.25    # 减速下限，避免末端爬行
+      approach_velocity_scaling_dist: 1.0   # 距终点 0.6 m 内按比例减速
+      min_approach_linear_velocity: 0.15    # 减速下限，避免末端爬行
       v_linear_min: -1.4
       v_linear_max: 1.4
       v_angular_min: -0.8
