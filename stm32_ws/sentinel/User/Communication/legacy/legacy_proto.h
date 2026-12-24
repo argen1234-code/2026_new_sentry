@@ -35,6 +35,7 @@ extern "C" {
 #define LEGACY_ID_MCU_HEARTBEAT           0x82u
 #define LEGACY_ID_WHEEL_STATE             0x83u
 #define LEGACY_ID_IMU_STATE               0x84u
+#define LEGACY_ID_ODOM_STATE              0x85u
 #define LEGACY_ID_GIMBAL_STATE            0x86u
 #define LEGACY_ID_ROLL_DEBUG              0x87u   /* 临时诊断：roll 控制量/反馈 */
 
@@ -43,6 +44,7 @@ extern "C" {
 #define LEGACY_MCU_STATE_LEN              40u
 #define LEGACY_MCU_HEARTBEAT_LEN          8u
 #define LEGACY_WHEEL_STATE_LEN            58u
+#define LEGACY_ODOM_STATE_LEN             36u
 #define LEGACY_GIMBAL_STATE_LEN           20u
 #define LEGACY_ROLL_DEBUG_LEN             32u
 

@@ -83,6 +83,24 @@ typedef struct
 void hwt_imu_init(void);
 
 /**
+  * @brief          将 BMI088 姿态解算结果写入既有 IMU 数据接口。
+  * @param[in]      yaw_rad: 航向角，单位 rad。
+  * @param[in]      yaw_total_rad: 连续航向角，单位 rad。
+  * @param[in]      pitch_rad: 俯仰角，单位 rad。
+  * @param[in]      roll_rad: 横滚角，单位 rad。
+  * @param[in]      gyro_x_radps: x 轴角速度，单位 rad/s。
+  * @param[in]      gyro_y_radps: y 轴角速度，单位 rad/s。
+  * @param[in]      gyro_z_radps: z 轴角速度，单位 rad/s。
+  * @param[in]      accel_x_mps2: x 轴加速度，单位 m/s^2。
+  * @param[in]      accel_y_mps2: y 轴加速度，单位 m/s^2。
+  * @param[in]      accel_z_mps2: z 轴加速度，单位 m/s^2。
+  * @retval         none
+  */
+void hwt906_publish_ins(float yaw_rad, float yaw_total_rad, float pitch_rad, float roll_rad,
+                        float gyro_x_radps, float gyro_y_radps, float gyro_z_radps,
+                        float accel_x_mps2, float accel_y_mps2, float accel_z_mps2);
+
+/**
   * @brief          906 串口接收数据解包
   * @param[in]      data: 串口收到的数据缓冲区
   * @param[in]      len:  数据长度

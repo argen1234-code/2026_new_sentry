@@ -1,5 +1,7 @@
 #include "hwt_imu.h"
+#include "imu_interface.h"
 #include "robot_param.h"
+#include "user_lib.h"
 #include <string.h>
 
 #define HWT_PI              PI
@@ -194,6 +196,12 @@ static void hwt_handle_frame(hwt_imu_info_t *imu, const uint8_t *frame)
     }
 
     hwt_update_export_data(imu);
+    imu_interface_publish(IMU_SOURCE_HWT906,
+                          imu->angle.rad[HWT_AXIS_YAW], imu->angle.yaw_total_rad,
+                          imu->angle.rad[HWT_AXIS_PITCH], imu->angle.rad[HWT_AXIS_ROLL],
+                          imu->gyro.radps[HWT_AXIS_ROLL], imu->gyro.radps[HWT_AXIS_PITCH], imu->gyro.radps[HWT_AXIS_YAW],
+                          imu->accel.mps2[HWT_AXIS_ROLL], imu->accel.mps2[HWT_AXIS_PITCH], imu->accel.mps2[HWT_AXIS_YAW],
+                          imu->angle.yaw_init_flag);
 }
 
 static void hwt_push_byte(hwt_parser_t *parser, hwt_imu_info_t *imu, uint8_t byte)
@@ -249,6 +257,40 @@ void hwt_imu_init(void)
     memset(s_hwt906_gimbal_angle, 0, sizeof(s_hwt906_gimbal_angle));
     memset(s_hwt906_gimbal_gyro, 0, sizeof(s_hwt906_gimbal_gyro));
     memset(s_hwt906_gimbal_accel, 0, sizeof(s_hwt906_gimbal_accel));
+}
+
+void hwt906_publish_ins(float yaw_rad, float yaw_total_rad, float pitch_rad, float roll_rad,
+                        float gyro_x_radps, float gyro_y_radps, float gyro_z_radps,
+                        float accel_x_mps2, float accel_y_mps2, float accel_z_mps2)
+{
+    hwt906_info.angle.rad[HWT_AXIS_ROLL] = roll_rad;
+    hwt906_info.angle.rad[HWT_AXIS_PITCH] = pitch_rad;
+    hwt906_info.angle.rad[HWT_AXIS_YAW] = rad_format(yaw_rad);
+    hwt906_info.angle.deg[HWT_AXIS_ROLL] = roll_rad * HWT_RAD_TO_DEG;
+    hwt906_info.angle.deg[HWT_AXIS_PITCH] = pitch_rad * HWT_RAD_TO_DEG;
+    hwt906_info.angle.deg[HWT_AXIS_YAW] = hwt906_info.angle.rad[HWT_AXIS_YAW] * HWT_RAD_TO_DEG;
+    hwt906_info.angle.yaw_total_rad = yaw_total_rad;
+    hwt906_info.angle.yaw_total_deg = yaw_total_rad * HWT_RAD_TO_DEG;
+    hwt906_info.angle.yaw_init_flag = 1U;
+    hwt906_info.angle.updated = 1U;
+
+    hwt906_info.gyro.radps[HWT_AXIS_ROLL] = gyro_x_radps;
+    hwt906_info.gyro.radps[HWT_AXIS_PITCH] = gyro_y_radps;
+    hwt906_info.gyro.radps[HWT_AXIS_YAW] = gyro_z_radps;
+    hwt906_info.gyro.dps[HWT_AXIS_ROLL] = gyro_x_radps * HWT_RAD_TO_DEG;
+    hwt906_info.gyro.dps[HWT_AXIS_PITCH] = gyro_y_radps * HWT_RAD_TO_DEG;
+    hwt906_info.gyro.dps[HWT_AXIS_YAW] = gyro_z_radps * HWT_RAD_TO_DEG;
+    hwt906_info.gyro.updated = 1U;
+
+    hwt906_info.accel.mps2[HWT_AXIS_ROLL] = accel_x_mps2;
+    hwt906_info.accel.mps2[HWT_AXIS_PITCH] = accel_y_mps2;
+    hwt906_info.accel.mps2[HWT_AXIS_YAW] = accel_z_mps2;
+    hwt906_info.accel.g[HWT_AXIS_ROLL] = accel_x_mps2 / HWT_GRAVITY_MPS2;
+    hwt906_info.accel.g[HWT_AXIS_PITCH] = accel_y_mps2 / HWT_GRAVITY_MPS2;
+    hwt906_info.accel.g[HWT_AXIS_YAW] = accel_z_mps2 / HWT_GRAVITY_MPS2;
+    hwt906_info.accel.updated = 1U;
+    hwt906_info.ok_frame_count++;
+    hwt_update_export_data(&hwt906_info);
 }
 
 void hwt906_rx_parse(const uint8_t *data, uint16_t len)
@@ -315,15 +357,15 @@ void hwt906_clear_update_flag(void)
 
 const float *get_INS_angle_point(void)
 {
-    return hwt906_get_gimbal_angle_point();
+    return imu_get_angle_point();
 }
 
 const float *get_gyro_data_point(void)
 {
-    return hwt906_get_gimbal_gyro_point();
+    return imu_get_gyro_point();
 }
 
 const float *get_accel_data_point(void)
 {
-    return hwt906_get_gimbal_accel_point();
+    return imu_get_accel_point();
 }

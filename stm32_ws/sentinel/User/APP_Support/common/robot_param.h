@@ -94,12 +94,12 @@ extern "C" {
 
 /* 小 yaw GM6020 双环 PID 与电流限幅 */
 #define SMALL_YAW_6020_CURRENT_LIMIT_A    3.0f
-#define SMALL_YAW_ANGLE_PID_KP            5.60f
+#define SMALL_YAW_ANGLE_PID_KP            8.60f
 #define SMALL_YAW_ANGLE_PID_KI            0.0f
-#define SMALL_YAW_ANGLE_PID_KD            0.08f
+#define SMALL_YAW_ANGLE_PID_KD            0.10f
 #define SMALL_YAW_ANGLE_PID_MAX_OUT       2.0f
-#define SMALL_YAW_SPEED_PID_KP            1.0f
-#define SMALL_YAW_SPEED_PID_KI            0.02f
+#define SMALL_YAW_SPEED_PID_KP            1.2f
+#define SMALL_YAW_SPEED_PID_KI            0.05f
 #define SMALL_YAW_SPEED_PID_KD            0.0f
 #define SMALL_YAW_SPEED_PID_MAX_OUT       SMALL_YAW_6020_CURRENT_LIMIT_A
 #define SMALL_YAW_SPEED_PID_MAX_IOUT      0.2f
@@ -156,8 +156,8 @@ extern "C" {
 #define PITCH_FEEDBACK_SIGN               (-1.0f)     // pitch 原始反馈到标准坐标的方向系数
 #define PITCH_FEEDBACK_OFFSET_RAD          3.2f        // pitch 原始反馈到标准坐标的偏置（rad）
 #define PITCH_HEAD_UP_MOTOR_ANGLE_RAD      2.3f        // 原始反馈：pitch 抬头位置（rad）
-#define PITCH_HEAD_DOWN_MOTOR_ANGLE_RAD    1.4f        // 原始反馈：pitch 低头位置（rad）
-#define PITCH_ROLL_SAFE_ANGLE_RAD    			 1.44f        // 原始反馈：pitch roll抬起/倒下时 保持位置（rad）
+#define PITCH_HEAD_DOWN_MOTOR_ANGLE_RAD    1.35f        // 原始反馈：pitch 低头位置（rad）
+#define PITCH_ROLL_SAFE_ANGLE_RAD    			 1.4f        // 原始反馈：pitch roll抬起/倒下时 保持位置（rad）
 #define PITCH_LIFT_MID_MOTOR_ANGLE_RAD     (0.5f * (PITCH_HEAD_UP_MOTOR_ANGLE_RAD + PITCH_HEAD_DOWN_MOTOR_ANGLE_RAD)) // 原始反馈：roll 抬升完成后的 pitch 中位（rad）
 #define PITCH_HEAD_UP_CONTROL_ANGLE_RAD   (PITCH_FEEDBACK_SIGN * PITCH_HEAD_UP_MOTOR_ANGLE_RAD + PITCH_FEEDBACK_OFFSET_RAD)
 #define PITCH_HEAD_DOWN_CONTROL_ANGLE_RAD (PITCH_FEEDBACK_SIGN * PITCH_HEAD_DOWN_MOTOR_ANGLE_RAD + PITCH_FEEDBACK_OFFSET_RAD)
@@ -217,20 +217,22 @@ extern "C" {
 #endif
 
 /* ========================= 大 yaw 与 roll 机械角配置 ========================= */
-#define GIMBAL_YAW_FOWARD_ANGLE_RAD      -3.0647f    // 大 yaw 朝前机械角
-#define GIMBAL_ROLL_YAW_SAFE_ANGLE_RAD      -2.9554f		// 大 yaw 允许抬放 roll 位置（rad）
+#define GIMBAL_YAW_FOWARD_ANGLE_RAD         2.4208f    // 大 yaw 朝前机械角
+#define GIMBAL_ROLL_YAW_SAFE_ANGLE_RAD      2.5484f		// 大 yaw 允许抬放 roll 位置（rad）
 #define GIMBAL_ROLL_YAW_TRIGGER_TOLERANCE_RAD 0.085f // roll 抬放触发时的大 yaw 安全角误差（rad）
-#define GIMBAL_ROLL_LIFT_ANGLE_RAD          1.52388f    // roll 抬起位置（rad）
-#define GIMBAL_ROLL_LOWER_ANGLE_RAD         -0.2846f    // roll 倒下位置（rad）
+#define GIMBAL_ROLL_LIFT_ANGLE_RAD          2.21f    // roll 抬起位置（rad）
+#define GIMBAL_ROLL_LOWER_ANGLE_RAD         0.35f    // roll 倒下位置（rad）
 #define GIMBAL_ROLL_MOVE_SPEED_RAD_S        2.0f        // roll 抬放目标角最大变化速度（rad/s）
-#define GIMBAL_ROLL_POSITION_KP             4.0f        // roll MIT 位置比例系数
-#define GIMBAL_ROLL_POSITION_KD             0.5f        // roll MIT 速度阻尼系数
-#define GIMBAL_ROLL_LIFT_FEEDFORWARD_TORQUE_NM 1.5f     // roll 抬起前馈力矩（N*m）
+#define GIMBAL_ROLL_POSITION_KP             8.5f        // roll 位置比例增益（N*m/rad）
+#define GIMBAL_ROLL_POSITION_KD             1.0f        // roll 速度阻尼增益（N*m*s/rad）
+#define GIMBAL_ROLL_SPEED_FILTER_ALPHA      0.5f        // roll 每帧速度反馈的一阶低通系数，0~1，越小滤波越强，1 为直通
+#define GIMBAL_ROLL_LIFT_FEEDFORWARD_TORQUE_NM 1.0f     // roll 抬起前馈力矩（N*m）
+#define GIMBAL_ROLL_TORQUE_LIMIT_NM         3.5f        // roll 位置 PD 与前馈叠加后的总力矩上限（N*m）
 #define GIMBAL_ROLL_ARRIVE_ERROR_RAD        0.17453293f // roll 到位角度误差（±10°，rad）
 #define GIMBAL_ROLL_ARRIVE_SPEED_RAD_S      0.1f        // roll 到位角速度阈值（rad/s）
 #define GIMBAL_ROLL_FEEDBACK_TIMEOUT_MS     100U        // roll 反馈超时时间（ms）
-#define SMALL_YAW_FORWARD_ECD               700U  // 小 yaw 朝前时的 6020 编码器值
-#define SMALL_YAW_LOWER_ECD                 520U  // roll 倒下时的小 yaw 目标编码器值
+#define SMALL_YAW_FORWARD_ECD               3384U  // 小 yaw 朝前时的 6020 编码器值
+#define SMALL_YAW_LOWER_ECD                 3204U  // roll 倒下时的小 yaw 目标编码器值
 
 /* ========================= 底盘几何与电机映射 ========================= */
 /* 十字全向轮底盘：x 轴向右，y 轴向前，轮距 0.56 m */
@@ -308,15 +310,15 @@ extern "C" {
 #define M3505_MOTOR_SPEED_PID_MAX_OUT     16000.0f           // 底盘 3508 电流输出绝对限幅，单位 电流命令计数
 
 /* ========================= 底盘 yaw 控制 ========================= */
-#define CHASSIS_ANGLE_PD_KP               25.0f               // 底盘角度 PD 比例系数，单位 (rad/s)/rad
-#define CHASSIS_ANGLE_PD_KD               4.80f              // 底盘角度 PD 微分系数
+#define CHASSIS_ANGLE_PD_KP               20.0f               // 底盘角度 PD 比例系数，单位 (rad/s)/rad
+#define CHASSIS_ANGLE_PD_KD               6.0f               // 底盘角速度差放大系数，抑制跟随速度反馈波动
 #define CHASSIS_ANGLE_PD_DEADBAND         0.02f              // 底盘角度 PD 误差死区，单位 rad
 #define CHASSIS_ANGLE_PD_MAX_OUT          8.0f               // 底盘角度 PD 输出限幅，单位 rad/s
-#define CHASSIS_WZ_SPEED_PI_KP            0.9f               // 底盘整车 wz 速度 PI 比例系数
-#define CHASSIS_WZ_SPEED_PI_KI            4.0f               // 底盘整车 wz 速度 PI 积分系数，单位 1/s
+#define CHASSIS_WZ_SPEED_PI_KP            0.3f               // 旋转目标规划后的整车速度修正比例系数
+#define CHASSIS_WZ_SPEED_PI_KI            1.0f               // 旋转目标规划后的整车速度修正积分系数，单位 1/s
 #define CHASSIS_WZ_SPEED_PI_MAX_OUT       4.0f               // 底盘整车 wz 速度 PI 修正限幅，单位 rad/s
 #define CHASSIS_WZ_SPEED_PI_MAX_IOUT      2.0f               // 底盘整车 wz 速度 PI 积分限幅，单位 rad/s
-#define CHASSIS_YAW_RATE_FILTER_TAU       0.001f              // 底盘 yaw 角速度低通时间常数，单位 s
+#define CHASSIS_YAW_RATE_FILTER_TAU       0.005f              // 底盘目标与反馈角速度低通时间常数，单位 s
 #define CHASSIS_WHEEL_SPEED_FILTER_TAU    0.001f             // 底盘轮速低通时间常数，单位 s
 #define CHASSIS_WZ_OUTPUT_DEADBAND        0.1f              // 跟随模式 wz 输出死区，单位 rad/s
 #define CHASSIS_YAW_RATE_FEEDBACK_SIGN    1.0f              // 底盘 yaw 陀螺仪角速度反馈方向系数
@@ -369,6 +371,12 @@ extern "C" {
 #define KD_MAX                              5.0         // Kd 最大值
 #define T_MIN                              -10.0f       // 力矩最小值
 #define T_MAX                               10.0f       // 力矩最大值
+
+/* ========================= 外置轮式里程计（CAN 0x321） ========================= */
+#define CHASSIS_ODOMETER_RX_TIMEOUT_MS     20U          // 里程计分包组帧超时，单位 ms
+#define CHASSIS_ODOMETER_TIMEOUT_MS        100U         // 里程计位置数据有效时长，单位 ms
+#define ODOM_MM_TO_M                       0.001f       // 毫米转米
+#define ODOM_DEG_TO_RAD                    0.01745329252f // 度转弧度
 
 #ifdef __cplusplus
 }

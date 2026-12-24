@@ -474,6 +474,7 @@ static float gimbal_calc_feedforward(gimbal_motor_t *motor)
   */
 static float gimbal_calc_angle_speed_torque(gimbal_motor_t *motor, gimbal_pid_t *pid, float angle_error, float speed_get)
 {
+    const float control_dt = (float)GIMBAL_CONTROL_TIME * 0.001f;
     float speed_error;
     float output;
 
@@ -491,10 +492,11 @@ static float gimbal_calc_angle_speed_torque(gimbal_motor_t *motor, gimbal_pid_t 
     pid->error[1] = pid->error[0];
     pid->error[0] = angle_error;
     pid->Pout = pid->Kp * angle_error;
-    pid->Iout = 0.0f;
+    pid->Iout += pid->Ki * angle_error * control_dt;
+    pid->Iout = fp32_constrain(pid->Iout, -pid->max_iout, pid->max_iout);
     pid->Dout = pid->Kd * speed_error;
 
-    output = pid->Pout + pid->Dout + gimbal_update_static_friction_comp(motor, angle_error);
+    output = pid->Pout + pid->Iout + pid->Dout + gimbal_update_static_friction_comp(motor, angle_error);
     output = fp32_constrain(output, -pid->max_out, pid->max_out);
     pid->out = output;
     motor->pid_torque = output;
@@ -574,7 +576,7 @@ void gimbal_motor_zero_output(gimbal_motor_t *motor)
         }
         motor->move_target_init = 0U;
         motor->move_last_tick = HAL_GetTick();
-        memset(&motor->position_cmd, 0, sizeof(motor->position_cmd));
+        motor->move_position_rad = 0.0f;
     }
     else
     {
@@ -657,8 +659,11 @@ void gimbal_motor_feedback_update(gimbal_motor_t *motor, const gimbal_control_t 
     measure = &MIT_MOTOR_MEASURE[motor->axis == GIMBAL_AXIS_YAW ? GIMBAL_YAW_MIT_INDEX : (motor->axis == GIMBAL_AXIS_PITCH ? GIMBAL_PITCH_MIT_INDEX : GIMBAL_ROLL_MIT_INDEX)];
     if (motor->axis == GIMBAL_AXIS_ROLL)
     {
+        taskENTER_CRITICAL();
         motor->relative_angle = measure->fdb.pos;
+        motor->raw_relative_speed = measure->fdb.vel_raw;
         motor->relative_speed = measure->fdb.vel;
+        taskEXIT_CRITICAL();
         return;
     }
     if (angle_ready && motor->axis == GIMBAL_AXIS_YAW)
@@ -748,7 +753,7 @@ __attribute__((used)) void gimbal_absolute_angle_limit(gimbal_motor_t *motor, fl
     gimbal_feedforward_clear_source(motor, GIMBAL_CONTROL_SOURCE_AUTO);
 }
 
-/** @brief 规划单轴 MIT 位置命令，保留 roll 抬放到位通知。 */
+/** @brief 在 STM32 端规划 roll 抬放位置，并计算 MIT 纯力矩命令。 */
 void gimbal_motor_position_control(gimbal_motor_t *motor)
 {
     if (motor == NULL)
@@ -758,40 +763,47 @@ void gimbal_motor_position_control(gimbal_motor_t *motor)
     const uint32_t now = HAL_GetTick();
     const float target = motor->relative_angle_set;
     const float max_step = GIMBAL_ROLL_MOVE_SPEED_RAD_S * (float)(now - motor->move_last_tick) * 0.001f;
-    const float remaining = target - motor->position_cmd.position_rad;
+    const float remaining = target - motor->move_position_rad;
     if (gimbal_roll_motion_is_active())
     {
         if (!motor->move_target_init)
         {
-            motor->position_cmd.position_rad = motor->relative_angle;
+            motor->move_position_rad = motor->relative_angle;
             motor->move_target_init = 1U;
         }
         else if (fabsf(remaining) <= max_step)
         {
-            motor->position_cmd.position_rad = target;
+            motor->move_position_rad = target;
         }
         else
         {
-            motor->position_cmd.position_rad += remaining > 0.0f ? max_step : -max_step;
+            motor->move_position_rad += remaining > 0.0f ? max_step : -max_step;
         }
         if (fabsf(target - motor->relative_angle) <= GIMBAL_ROLL_ARRIVE_ERROR_RAD)
         {
             gimbal_roll_motion_complete();
             motor->move_target_init = 0U;
-            motor->position_cmd.position_rad = target;
+            motor->move_position_rad = target;
         }
     }
     else
     {
         motor->move_target_init = 0U;
-        motor->position_cmd.position_rad = target;
+        motor->move_position_rad = target;
     }
     motor->move_last_tick = now;
-    motor->position_cmd.speed_rad_s = 0.0f;
-    motor->position_cmd.kp = GIMBAL_ROLL_POSITION_KP;
-    motor->position_cmd.kd = GIMBAL_ROLL_POSITION_KD;
-    motor->position_cmd.torque_nm = target == GIMBAL_ROLL_LIFT_ANGLE_RAD ? GIMBAL_ROLL_LIFT_FEEDFORWARD_TORQUE_NM : 0.0f;
-    motor->given_current = motor->position_cmd.torque_nm;
+
+    /* 规划速度只限制位置变化，阻尼仍按零目标速度计算。 */
+    const float error_rad = rad_format(motor->move_position_rad - motor->relative_angle);
+    motor->pid_torque = GIMBAL_ROLL_POSITION_KP * error_rad - GIMBAL_ROLL_POSITION_KD * motor->relative_speed;
+    motor->ff_torque = target == GIMBAL_ROLL_LIFT_ANGLE_RAD ? GIMBAL_ROLL_LIFT_FEEDFORWARD_TORQUE_NM : 0.0f;
+    motor->current_set = motor->pid_torque + motor->ff_torque;
+    motor->output = motor->current_set;
+
+    /* MIT 12 位编码向下截断，取正向可表示的上限再对称限幅，避免负向越界。 */
+    const int limit_code = float_to_uint(GIMBAL_ROLL_TORQUE_LIMIT_NM, T_MIN, T_MAX, 12);
+    const float limit_nm = uint_to_float(limit_code, T_MIN, T_MAX, 12);
+    motor->given_current = fp32_constrain(motor->output, -limit_nm, limit_nm);
 }
 
 /** @brief 执行编码角位置环和速度内环，输出电流 A。 */
@@ -909,6 +921,10 @@ __attribute__((used)) void gimbal_motor_relative_angle_control(gimbal_motor_t *m
     if (motor->axis == GIMBAL_AXIS_YAW)
     {
         gimbal_calc_angle_speed_torque(motor, &motor->relative_angle_pid, rad_format(motor->relative_angle_set - motor->relative_angle), motor->relative_speed);
+    }
+    else if (motor->axis == GIMBAL_AXIS_PITCH)
+    {
+        gimbal_calc_angle_speed_torque(motor, &motor->relative_angle_pid, motor->relative_angle_set - motor->relative_angle, motor->relative_speed);
     }
     else
     {

@@ -59,11 +59,13 @@ static uint8_t s_seq_hb;
 static uint8_t s_seq_gimbal;
 static uint8_t s_seq_rolldbg;
 static uint8_t s_seq_wheel;
+static uint8_t s_seq_odom;
 static uint32_t s_last_state_ms;
 static uint32_t s_last_hb_ms;
 static uint32_t s_last_gimbal_ms;
 static uint32_t s_last_rolldbg_ms;
 static uint32_t s_last_wheel_ms;
+static uint32_t s_last_odom_ms;
 
 /* ========================= 工具 ========================= */
 
@@ -374,6 +376,38 @@ static uint8_t bridge_send_wheel_state(uint32_t now_ms)
     return bridge_send(LEGACY_ID_WHEEL_STATE, &s_seq_wheel, payload, LEGACY_WHEEL_STATE_LEN);
 }
 
+static uint8_t bridge_send_odom_state(uint32_t now_ms)
+{
+    uint8_t payload[LEGACY_ODOM_STATE_LEN];
+    const chassis_odometer_t *odom = &chassis_move.odometer;
+    uint32_t age_ms = 0u;
+    uint8_t valid = 0u;
+
+    if (odom->valid != 0u)
+    {
+        age_ms = (uint32_t)(now_ms - odom->last_update_tick);
+        valid = (age_ms <= CHASSIS_ODOMETER_TIMEOUT_MS) ? 1u : 0u;
+    }
+    if (age_ms > 0xFFFFu)
+    {
+        age_ms = 0xFFFFu;
+    }
+
+    legacy_write_u32(&payload[0], now_ms);
+    legacy_write_f32(&payload[4], odom->x_mm * ODOM_MM_TO_M);
+    legacy_write_f32(&payload[8], odom->y_mm * ODOM_MM_TO_M);
+    legacy_write_f32(&payload[12], odom->yaw_deg * ODOM_DEG_TO_RAD);
+    legacy_write_f32(&payload[16], odom->gyro_dps * ODOM_DEG_TO_RAD);
+    legacy_write_f32(&payload[20], odom->vx_mps);
+    legacy_write_f32(&payload[24], odom->vy_mps);
+    legacy_write_u32(&payload[28], odom->update_sequence);
+    legacy_write_u16(&payload[32], (uint16_t)age_ms);
+    payload[34] = valid;
+    payload[35] = 0u;
+
+    return bridge_send(LEGACY_ID_ODOM_STATE, &s_seq_odom, payload, LEGACY_ODOM_STATE_LEN);
+}
+
 static uint8_t bridge_send_heartbeat(uint32_t now_ms)
 {
     uint8_t payload[LEGACY_MCU_HEARTBEAT_LEN];
@@ -412,6 +446,8 @@ void legacy_bridge_init(void)
     s_last_gimbal_ms = 0u;
     s_last_rolldbg_ms = 0u;
     s_last_wheel_ms = 0u;
+    s_seq_odom = 0u;
+    s_last_odom_ms = 0u;
 }
 
 void legacy_bridge_feed_rx(const uint8_t *data,
@@ -468,6 +504,13 @@ void legacy_bridge_tick(void)
             if (bridge_send_wheel_state(now_ms) == 0u)
             {
                 s_last_wheel_ms = now_ms;
+            }
+        }
+        if (bridge_due(now_ms, &s_last_odom_ms, LEGACY_BRIDGE_STATE_PERIOD_MS))
+        {
+            if (bridge_send_odom_state(now_ms) == 0u)
+            {
+                s_last_odom_ms = now_ms;
             }
         }
         if (bridge_due(now_ms, &s_last_hb_ms, LEGACY_BRIDGE_HEARTBEAT_PERIOD_MS))

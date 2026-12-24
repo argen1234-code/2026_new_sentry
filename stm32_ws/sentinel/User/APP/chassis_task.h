@@ -48,6 +48,7 @@ typedef struct
 
 typedef struct
 {
+    volatile uint32_t update_sequence;
     fp32 x_mm;
     fp32 y_mm;
     fp32 yaw_deg;
@@ -58,7 +59,7 @@ typedef struct
     uint8_t data_len;
     uint8_t valid;
     uint32_t last_update_tick;
-    uint8_t raw[28];
+    uint8_t raw[48];
 } chassis_odometer_t;
 
 typedef struct

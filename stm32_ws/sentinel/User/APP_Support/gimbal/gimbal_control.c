@@ -114,7 +114,7 @@ __attribute__((used)) void gimbal_set_mode(gimbal_control_t *control)
     }
 
     control->roll.control_allowed = (uint8_t)(remote_ready && gimbal_roll_control_is_allowed() && gimbal_feedback_ready(GIMBAL_AXIS_ROLL));
-    control->roll.mode = control->roll.control_allowed ? GIMBAL_MOTOR_MIT_POSITION : GIMBAL_MOTOR_RAW;
+    control->roll.mode = control->roll.control_allowed ? GIMBAL_MOTOR_POSITION_PD : GIMBAL_MOTOR_RAW;
 }
 
 /** @brief 依次处理四轴模式切换。 */
@@ -202,7 +202,7 @@ __attribute__((used)) void gimbal_set_control(gimbal_control_t *control)
     {
         gimbal_motor_raw_target(motor, 0.0f);
     }
-    else if (motor->mode == GIMBAL_MOTOR_MIT_POSITION)
+    else if (motor->mode == GIMBAL_MOTOR_POSITION_PD)
     {
         hold_angle = (gimbal_roll_motion_is_active() ? gimbal_roll_target_is_lifted() : gimbal_roll_is_lifted()) ? GIMBAL_ROLL_LIFT_ANGLE_RAD : GIMBAL_ROLL_LOWER_ANGLE_RAD;
         gimbal_relative_angle_limit(motor, hold_angle);
@@ -257,7 +257,7 @@ __attribute__((used)) void gimbal_control_loop(gimbal_control_t *control)
     {
         gimbal_motor_zero_output(motor);
     }
-    else if (motor->mode == GIMBAL_MOTOR_MIT_POSITION)
+    else if (motor->mode == GIMBAL_MOTOR_POSITION_PD)
     {
         gimbal_motor_position_control(motor);
     }
@@ -270,9 +270,9 @@ __attribute__((used)) void gimbal_control_loop(gimbal_control_t *control)
   */
 __attribute__((used)) void gimbal_send_cmd(gimbal_control_t *control)
 {
-    const gimbal_position_cmd_t *roll;
     float yaw_cmd_torque;
     float pitch_cmd_torque;
+    float roll_cmd_torque = 0.0f;
     uint8_t small_yaw_data[8] = {0};
     int16_t small_yaw_cmd = 0;
     uint8_t remote_ready;
@@ -285,8 +285,6 @@ __attribute__((used)) void gimbal_send_cmd(gimbal_control_t *control)
     /* 同上：遥控离线但有主机链路时，云台仍可输出（否则 roll 会掉下来）。 */
     remote_ready = (uint8_t)((!toe_is_error(DBUS_TOE)) ||
                              (legacy_bridge_host_link_active() != 0u));
-
-    roll = &control->roll.position_cmd;
 
     /* 保留现有顺序，优先发送 CAN2 小 yaw 电流帧。 */
     control->small_yaw.current_cmd_raw = 0;
@@ -322,6 +320,12 @@ __attribute__((used)) void gimbal_send_cmd(gimbal_control_t *control)
 
     CAN_cmd_MIT(&hfdcan1, DM_BIG_YAW_CAN_ID, 0.0f, 0.0f, 0.0f, 0.0f, yaw_cmd_torque);
     CAN_cmd_MIT(&hfdcan2, DM_PIT_CAN_ID, 0.0f, 0.0f, 0.0f, 0.0f, pitch_cmd_torque);
-    CAN_cmd_MIT(&hfdcan2, DM_ROLL_CAN_ID, roll->position_rad, roll->speed_rad_s, roll->kp, roll->kd, roll->torque_nm);
+    if (control->roll.mode == GIMBAL_MOTOR_POSITION_PD && control->roll.control_allowed &&
+        gimbal_feedback_ready(GIMBAL_AXIS_ROLL) && remote_ready != 0U)
+    {
+        roll_cmd_torque = control->roll.given_current;
+    }
+    /* 电机端位置、速度增益均为零，仅执行 STM32 限幅后的总力矩。 */
+    CAN_cmd_MIT(&hfdcan2, DM_ROLL_CAN_ID, 0.0f, 0.0f, 0.0f, 0.0f, roll_cmd_torque);
 }
 #endif

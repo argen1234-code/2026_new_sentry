@@ -22,8 +22,9 @@ usb_bridge:
     # 外置里程计（0x85）。frame_yaw 暂沿用 cmd_vel_to_unified 的底盘安装角，
     # 真机标定后再回填；publish_tf 默认关闭，只在标定启动里打开，避免与
     # sensor_scan_generation 的 odom->base_footprint 抢同一个子帧。
-    wheel_odom_frame_yaw_deg: -135.0
-    wheel_odom_scale: 1.0
+    wheel_odom_frame_yaw_deg: 200.8
+    wheel_odom_scale: 1.055
+    wheel_odom_yaw_scale: 1.03
     wheel_odom_publish_tf: false
     odom_wheel_frame: odom_wheel
     odom_base_frame: base_footprint
@@ -38,15 +39,15 @@ usb_bridge:
     # （逆时针为正）。为零位仍落在抬起朝前姿态（raw≈-3.064969），offset 取 +3.064969 的
     # 相反数：joint = -raw - 3.064969 → 抬起朝前 = 0。RViz 头部转向随实车。
     gimbal_yaw_sign: -1.0
-    gimbal_yaw_offset: -3.064969
+    gimbal_yaw_offset: 2.4208
     # pitch（2026-11-20 定稿，实车目视确认）：
     #   低头到底 = 水平向下 40°，电机行程 38.56° → 系数 k=1.0373；
     #   模型零位不在关节 0（CAD 前倾），offset 取 1.6027 时模型头竖直；
     #   模型角 = -1.0373×raw + 1.6027（水平姿态 raw≈2.077 → 模型 -0.552）
-    gimbal_pitch_sign: -1.0373
-    gimbal_pitch_offset: 1.6027
+    gimbal_pitch_sign: -1.146926
+    gimbal_pitch_offset: 1.760757
     # roll（2026-11-20 定稿，截图逐档比对确认）：睡下 raw=−0.2852（模型 0）、
     # 直立起身 raw=1.6325；电行程 1.9177 rad=109.88°，实车直立=80°（与 CAD 限位一致）
     # → 系数 k=0.728；模型角 = 0.728×raw + 0.2076（直立时 1.396 rad = 80°）
-    gimbal_roll_sign: 0.728
-    gimbal_roll_offset: 0.2076
+    gimbal_roll_sign: 0.750584
+    gimbal_roll_offset: -0.262730

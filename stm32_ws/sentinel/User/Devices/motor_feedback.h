@@ -29,6 +29,7 @@ typedef struct
         int kp_int;
         int kd_int;
         float pos;
+        float vel_raw;
         float vel;
         float tor;
         float Kp;

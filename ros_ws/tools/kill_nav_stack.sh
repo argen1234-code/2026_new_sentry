@@ -7,11 +7,14 @@
 #   下次起栈时新旧两套 TF/地形节点同时在线（曾导致 rsp 静态帧缺失、/odometry 全空）。
 # 现在：先按“本工作区安装路径”一网打尽，再补 ROS 库节点，最后强杀兜底。
 set -u
-WS="/home/gzu-prink/2026_new_sentry/ros_ws"
+WS="$(cd "$(dirname "$0")/.." && pwd)"
 
 kill_nav() {
     local sig="$1"
     pkill "$sig" -f '[r]os2 launch'
+    pkill "$sig" -f '[r]os2 bag record'
+    pkill "$sig" -f '[n]av_round\.sh'
+    pkill "$sig" -f '[s]end_goal\.py'
     pkill "$sig" -f '[c]omponent_conta'
     pkill "$sig" -f "$WS/install/"            # 本工作区所有节点（桥、驱动、地形、自回波…）
     pkill "$sig" -f '[r]obot_state_publisher'
@@ -27,7 +30,9 @@ kill_nav() {
     pkill "$sig" -f '[l]ifecycle_manager'
 }
 
+kill_nav -INT
+sleep 0.8
 kill_nav -TERM
-sleep 0.6
+sleep 0.4
 kill_nav -KILL
 exit 0

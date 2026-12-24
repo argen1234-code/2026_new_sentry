@@ -103,6 +103,7 @@ class UsbBridge(Node):
         # cmd_vel_to_unified.frame_yaw 同源；标定前先沿用该值。
         self.declare_parameter('wheel_odom_frame_yaw_deg', -135.0)
         self.declare_parameter('wheel_odom_scale', 1.0)
+        self.declare_parameter('wheel_odom_yaw_scale', 1.0)
         self.declare_parameter('wheel_odom_publish_tf', False)
         self.declare_parameter('odom_wheel_frame', 'odom_wheel')
         self.declare_parameter('odom_base_frame', 'base_footprint')
@@ -134,6 +135,8 @@ class UsbBridge(Node):
         self.odom_frame_yaw = math.radians(
             float(self.get_parameter('wheel_odom_frame_yaw_deg').value))
         self.odom_scale = float(self.get_parameter('wheel_odom_scale').value)
+        self.odom_yaw_scale = float(
+            self.get_parameter('wheel_odom_yaw_scale').value)
         self.odom_publish_tf = bool(
             self.get_parameter('wheel_odom_publish_tf').value)
         self.odom_parent_frame = str(
@@ -639,7 +642,8 @@ class UsbBridge(Node):
         x = (c * state['x_m'] - s * state['y_m']) * self.odom_scale
         y = (s * state['x_m'] + c * state['y_m']) * self.odom_scale
         # 航向偏移在两端同时出现，锚定到 t0 后自然抵消，不再减 theta。
-        yaw = self._wrap_angle(state['yaw_rad'] - self.odom_yaw0)
+        yaw = self._wrap_angle(
+            (state['yaw_rad'] - self.odom_yaw0) * self.odom_yaw_scale)
         vx = c * state['vx_mps'] - s * state['vy_mps']
         vy = s * state['vx_mps'] + c * state['vy_mps']
 
@@ -655,7 +659,7 @@ class UsbBridge(Node):
         msg.pose.pose.orientation.w = math.cos(0.5 * yaw)
         msg.twist.twist.linear.x = vx
         msg.twist.twist.linear.y = vy
-        msg.twist.twist.angular.z = state['gyro_rad_s']
+        msg.twist.twist.angular.z = self.odom_yaw_scale * state['gyro_rad_s']
         # 占位协方差，尚未标定。
         msg.pose.covariance[0] = 1e-2
         msg.pose.covariance[7] = 1e-2

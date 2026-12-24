@@ -18,7 +18,7 @@ from sentry_interfaces.msg import UsbBridgeState
 RC_PRESENT = 0x0004
 RC_OVERRIDE = 0x0020
 
-DEFAULT_SCRIPT = '/home/gzu-prink/2026_new_sentry/ros_ws/tools/kill_nav_stack.sh'
+DEFAULT_SCRIPT = '/home/gzu-printk/2026_new_sentry/ros_ws/tools/kill_nav_stack.sh'
 
 
 class RcTakeoverGuard(Node):

@@ -23,6 +23,9 @@ YAW=${YAW:--1.174}
 REFX=${REFX:--0.05}; REFY=${REFY:--0.05}
 REFYAW=${REFYAW:--1.18}   # 起点朝向（沿走廊），偏差超 0.20 rad 也判不过
 NAV_MODE=${NAV_MODE:-4}   # 4=CRUISE（只平移）；3=HOLD（哨兵：小陀螺+扫描）
+USE_WHEEL_FUSION=${USE_WHEEL_FUSION:-true}   # true: wheel_odom_fusion 接管 odom->base_footprint
+MAP_YAML=${MAP_YAML:-$PWD/src/sentry_navigation/pb2025_nav_bringup/map/reality/lab_1124.yaml}
+PRIOR_PCD=${PRIOR_PCD:-$PWD/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1124.pcd}
 LOG=/tmp/${RUN}_real.log
 export TOOLS=$PWD/tools/nav_tune
 : > "$LOG"
@@ -49,9 +52,10 @@ nohup ros2 launch sentry_bringup sentry.launch.py \
   slam:=false chassis_transport:=usb enable_motion:=true \
   enable_referee:=false enable_decision:=false \
   auto_lift_roll:=true auto_nav_ready:=true gimbal_spin_rate:=3.14 nav_mode:=4 \
-  visualization:=headless \
-  map:=$PWD/src/sentry_navigation/pb2025_nav_bringup/map/reality/lab_1124.yaml \
-  prior_pcd_file:=$PWD/src/sentry_navigation/pb2025_nav_bringup/pcd/reality/lab_1124.pcd \
+  use_wheel_fusion:=$USE_WHEEL_FUSION \
+  visualization:=${VISUALIZATION:-headless} \
+  map:=$MAP_YAML \
+  prior_pcd_file:=$PRIOR_PCD \
   > "$LOG" 2>&1 &
 
 MODE_PAT="切模式 CRUISE"   # 2026-11-24 起桥日志带模式名（"切模式 CRUISE(4，只平移)"）

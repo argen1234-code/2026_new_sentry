@@ -15,14 +15,15 @@
 4. **先读后改**：改动前先读相关文件与 `docs/`；优先复用已有实现，不另起炉灶。
 5. **不越界**：只做被要求的事；删除文件、回滚、扩大改动范围前先确认。
 6. **提交纪律**：不主动 `commit` / `push`，除非用户明确要求。当前开发分支
-   `feature/humble-official-chassis`。
-7. **结论有据**：引用已核实的事实，不凭印象下判断。已核实结论见
-   `~/.claude/projects/-home-gzu-prink-2026-new-sentry/memory/`（速度环死区、雷达频率、
-   `wz` 符号与 `frame_yaw=-45°`）。
+   `feature/host-compat`（`main` 为旧分支）。
+7. **结论有据**：引用已核实的事实，不凭印象下判断。已核实结论见 `docs/agent_rules.md`
+   与 `docs/pitfalls.md`（新电脑没有旧机器的 memory 文件，以仓库内文档为准）。
 8. **如实汇报**：测试失败就贴输出并说明失败；跳过某步要明确说跳过；完成的才说完成。
-9. **改码前先查母工程**：母工程**不止北极熊**，本工程有三个参考实现，按与改动相关的顺序查。
+9. **改码前先查母工程**：母工程**不止北极熊**，按与改动相关的顺序查；完整索引
+   （6 个上游仓库的地址、许可证、本地 commit、克隆方式）见 `docs/parent_projects.md`。
+   `reference/` 不入库，新电脑上需先按该文档克隆。
    若其中任一已实现该功能：先讲**母工程思路（注明出自哪一家）**，再讲**我的思路**，
-   由用户选择后才动手；三家都没有时，明确说「已查三家，均未涉及」。
+   由用户选择后才动手；都没有时，明确说「已查母工程，均未涉及」。
    - **北极熊**（主参考；同构的 ROS 2 + Nav2 栈）：`reference/pb2025_sentry_nav`
      （克隆于 2026-10-23，commit `9bfcfee`）。
      对比重点：`pb2025_nav_bringup`、`pb_nav2_plugins`、`pb_omni_pid_pursuit_controller`。
@@ -96,4 +97,22 @@
 - 母工程**不在 GitHub 仓库内**（`reference/` 被 `.gitignore` 排除）；上游地址、许可证、克隆方式见
   `docs/parent_projects.md`
 - 接手 agent 的执行细则与已核实事实见 `docs/agent_rules.md`
+
+## 四、接手执行细则
+
+以下约束与 `docs/agent_rules.md` 一致，执行前逐条核对：
+
+- **动车 / 改关键链路 / 烧录每次单独确认**：说明「做什么、影响面、怎么回滚、怎么判读」；
+  不能把上一次的批准当成永久授权，条件变化后要重新确认。不确定时先做只读诊断。
+- **车体运动调试**：按规则 11，先交代检测命令和判读方法，然后结束对话等用户回报；
+  起栈前确认无残留进程、`/dev/ttyACM0` 存在、遥控状态、车体位置与朝向。
+- **安全门**：`doctor.py` 须 0 FAIL；车心到墙实测最小距离 ≥ 0.42 m；`map→odom` 单跳
+  > 0.3 m 或 > 0.2 rad 视为定位跳变；定位 DEGRADED > 10 s 视为失败；导航须 4/4 SUCCEEDED。
+- **运行与数据**：后台命令输出落盘，不接 `| tail`；录包用 SIGINT 结束，录制中不做
+  `ros2 bag info`；回放与实车不能同时跑（会污染 TF/clock）。
+- **构建注意**：`nav2_params.yaml` 在 install 中是软链接，改源码立即生效；launch 文件是拷贝，
+  改完必须重新 `colcon build --packages-select <pkg>`；`small_gicp_relocalization` 参数在
+  YAML 和 `localization_launch.py` 两处，必须同时修改。
+- **用户口令**：`开始` = 本轮方案已批准，可执行；`查看` = 只报当前进度，不要动手；
+  `失败` = 本轮数据作废，停下来分析原因。
 

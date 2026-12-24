@@ -39,6 +39,18 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "enable_motion", default_value="false",
             description="必须显式 true 才允许 /cmd_vel 驱动底盘"),
+        DeclareLaunchArgument(
+            "auto_lift_roll", default_value="false",
+            description="起栈后自动抬起 roll，使底盘进入可跟随/可平移状态"),
+        DeclareLaunchArgument(
+            "auto_nav_ready", default_value="false",
+            description="起栈自动就绪：抬 roll → 切导航模式"),
+        DeclareLaunchArgument(
+            "nav_mode", default_value="4",
+            description="auto_nav_ready 就绪后的主机模式"),
+        DeclareLaunchArgument(
+            "gimbal_spin_rate", default_value="3.14",
+            description="CRUISE/HOLD 模式下大 yaw 转速，rad/s"),
         GroupAction(
             actions=[
                 include("sentry_description", "description.launch.py", {
@@ -52,6 +64,10 @@ def generate_launch_description():
         include("usb_bridge", "usb_bridge.launch.py", {
             "enable_motion": LaunchConfiguration("enable_motion"),
             "odom_publish_tf": "true",
+            "auto_lift_roll": LaunchConfiguration("auto_lift_roll"),
+            "auto_nav_ready": LaunchConfiguration("auto_nav_ready"),
+            "nav_mode": LaunchConfiguration("nav_mode"),
+            "gimbal_spin_rate": LaunchConfiguration("gimbal_spin_rate"),
         }),
         Node(
             package="point_lio",

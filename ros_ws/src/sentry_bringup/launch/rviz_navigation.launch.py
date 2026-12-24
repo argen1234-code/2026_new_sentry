@@ -103,9 +103,33 @@ def generate_launch_description():
                 default_value="false",
                 description="Allow /cmd_vel to drive the chassis over USB (safety gate)",
             ),
+            DeclareLaunchArgument(
+                "auto_lift_roll",
+                default_value="false",
+                description="Send one roll-lift request when the stack starts",
+            ),
+            DeclareLaunchArgument(
+                "auto_nav_ready",
+                default_value="false",
+                description="Lift roll, align big yaw and switch to the selected host mode",
+            ),
+            DeclareLaunchArgument(
+                "nav_mode",
+                default_value="4",
+                description="Host mode after auto_nav_ready: 3=HOLD, 4=CRUISE",
+            ),
+            DeclareLaunchArgument(
+                "gimbal_spin_rate",
+                default_value="3.14",
+                description="Big-yaw world spin rate in CRUISE/HOLD, rad/s",
+            ),
             include("sentry_hardware", "lidar.launch.py", {"frame_id": "front_mid360"}),
             include("usb_bridge", "usb_bridge.launch.py", {
                 "enable_motion": LaunchConfiguration("enable_motion"),
+                "auto_lift_roll": LaunchConfiguration("auto_lift_roll"),
+                "auto_nav_ready": LaunchConfiguration("auto_nav_ready"),
+                "nav_mode": LaunchConfiguration("nav_mode"),
+                "gimbal_spin_rate": LaunchConfiguration("gimbal_spin_rate"),
             }),
             include(
                 "sentry_description",
