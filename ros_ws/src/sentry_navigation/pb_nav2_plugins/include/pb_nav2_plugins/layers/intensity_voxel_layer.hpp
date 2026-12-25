@@ -78,8 +78,8 @@ private:
   // Tunnel ROI filtering (polygon in map frame; affected in current costmap global frame)
   bool tunnel_filter_enabled_{false};
   double tunnel_filter_margin_{0.0};
-  std::vector<geometry_msgs::msg::Point> tunnel_filter_polygon_map_;
-  std::vector<geometry_msgs::msg::Point> tunnel_filter_polygon_global_;
+  std::vector<std::vector<geometry_msgs::msg::Point>> tunnel_filter_polygons_map_;
+  std::vector<std::vector<geometry_msgs::msg::Point>> tunnel_filter_polygons_global_;
 
   bool centerline_attract_enabled_{false};
   double cl_x1_{0.0}, cl_y1_{0.0}, cl_x2_{0.0}, cl_y2_{0.0};
@@ -87,7 +87,8 @@ private:
   void applyCenterlineAttraction(
     double * min_x, double * min_y, double * max_x, double * max_y);
 
-  std::vector<geometry_msgs::msg::Point> transformTunnelPolygonToGlobal() const;
+  std::vector<std::vector<geometry_msgs::msg::Point>> transformTunnelPolygonsToGlobal() const;
+  bool isInAnyTunnelFilterRegion(double x, double y) const;
   bool isInTunnelFilterRegion(
     double x, double y, const std::vector<geometry_msgs::msg::Point>& polygon) const;
 

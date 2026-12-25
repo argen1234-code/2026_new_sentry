@@ -53,6 +53,8 @@ WheelOdomFusionNode::WheelOdomFusionNode(const rclcpp::NodeOptions & options)
   max_wheel_linear_mps_ = declare_parameter<double>("max_wheel_linear_mps", 5.0);
   max_wheel_angular_rps_ = declare_parameter<double>("max_wheel_angular_rps", 8.0);
   max_wheel_dt_s_ = declare_parameter<double>("max_wheel_dt_s", 0.5);
+  input_gap_hold_s_ = declare_parameter<double>("input_gap_hold_s", 2.0);
+  force_align_min_stable_s_ = declare_parameter<double>("force_align_min_stable_s", 1.0);
   publish_on_lio_ = declare_parameter<bool>("publish_on_lio", false);
   tf_lookup_timeout_s_ = declare_parameter<double>("tf_lookup_timeout_s", 0.2);
 
@@ -85,6 +87,8 @@ WheelOdomFusionNode::WheelOdomFusionNode(const rclcpp::NodeOptions & options)
   confidence_.ratio_max = std::max(1.0, confidence_.ratio_max);
   gate_window_s_ = std::max(0.0, gate_window_s_);
   jump_reanchor_consecutive_ = std::max(1, jump_reanchor_consecutive_);
+  input_gap_hold_s_ = std::max(0.0, input_gap_hold_s_);
+  force_align_min_stable_s_ = std::max(0.0, force_align_min_stable_s_);
 
   tf_listener_ = std::make_unique<tf2_ros::TransformListener>(tf_buffer_);
   tf_broadcaster_ = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
@@ -171,6 +175,28 @@ Pose2 WheelOdomFusionNode::interpolateWheel(const rclcpp::Time & stamp) const
     }
   }
   return wheel_buf_.back().raw;
+}
+
+void WheelOdomFusionNode::markInputGap(const std::string & reason)
+{
+  const auto now = this->now();
+  const bool was_active = inInputGapHold();
+  const auto until = now + rclcpp::Duration::from_seconds(input_gap_hold_s_);
+  if (!have_gap_hold_ || until > gap_hold_until_) {
+    gap_hold_until_ = until;
+  }
+  gap_reason_ = reason;
+  have_gap_hold_ = true;
+  if (!was_active) {
+    RCLCPP_WARN(
+      get_logger(), "检测到输入异常 %s：进入融合保持 %.2f s，禁用强制对齐",
+      reason.c_str(), input_gap_hold_s_);
+  }
+}
+
+bool WheelOdomFusionNode::inInputGapHold() const
+{
+  return have_gap_hold_ && this->now() < gap_hold_until_;
 }
 
 void WheelOdomFusionNode::reanchor(const Pose2 & raw)
@@ -385,7 +411,9 @@ void WheelOdomFusionNode::wheelCallback(const nav_msgs::msg::Odometry::SharedPtr
     }
     if (dt > max_wheel_dt_s_) {
       RCLCPP_WARN_THROTTLE(
-        get_logger(), *get_clock(), 2000, "轮式数据间隔 %.2f s 过大，重新锚定", dt);
+        get_logger(), *get_clock(), 2000, "轮式数据间隔 %.2f s 过大，重新锚定并进入保持", dt);
+      ++wheel_gap_count_;
+      markInputGap("WHEEL_GAP");
       reanchor(raw);
     } else {
       const auto & prev = wheel_buf_.back();
@@ -460,6 +488,15 @@ void WheelOdomFusionNode::lioCallback(const nav_msgs::msg::Odometry::SharedPtr m
   const bool wheel_fresh = !wheel_buf_.empty() &&
     (this->now() - last_wheel_rx_).seconds() <= wheel_timeout_s_;
 
+  if (inInputGapHold()) {
+    ++gap_rejected_lio_frames_;
+    RCLCPP_WARN_THROTTLE(
+      get_logger(), *get_clock(), 1000,
+      "输入异常保持中(%s)，拒绝 LIO 修正，继续轮速外推 (剩余 %.2f s)",
+      gap_reason_.c_str(), std::max(0.0, (gap_hold_until_ - this->now()).seconds()));
+    return;
+  }
+
   switch (mode_) {
     case Mode::WAIT_LIO: {
         offset_ = p_lio;
@@ -484,15 +521,36 @@ void WheelOdomFusionNode::lioCallback(const nav_msgs::msg::Odometry::SharedPtr m
 
         if (err_translation > snap_translation_m_ || err_yaw > snap_yaw_rad_) {
           ++outlier_count_;
-          if (outlier_count_ >= snap_consecutive_) {
+          const auto now = this->now();
+          if (!have_outlier_first_) {
+            outlier_first_time_ = now;
+            have_outlier_first_ = true;
+          }
+          const double stable_s = (now - outlier_first_time_).seconds();
+          const bool gap_hold = inInputGapHold();
+          if (allowForceAlign(
+              gap_hold, outlier_count_, stable_s, snap_consecutive_,
+              force_align_min_stable_s_))
+          {
+            ++force_align_count_;
             RCLCPP_WARN(
-              get_logger(), "LIO 残差异常 (%.3f m, %.3f rad) 连续 %d 帧，强制对齐",
-              err_translation, err_yaw, outlier_count_);
+              get_logger(),
+              "LIO 残差异常 (%.3f m, %.3f rad) 连续 %d 帧/%.2f s 且无输入 gap，强制对齐",
+              err_translation, err_yaw, outlier_count_, stable_s);
             offset_ = measured;
             outlier_count_ = 0;
+            have_outlier_first_ = false;
+          } else if (outlier_count_ >= snap_consecutive_) {
+            ++force_align_rejected_count_;
+            RCLCPP_WARN_THROTTLE(
+              get_logger(), *get_clock(), 1000,
+              "LIO 残差异常 (%.3f m, %.3f rad) 连续 %d 帧/%.2f s：%s，拒绝强制对齐",
+              err_translation, err_yaw, outlier_count_, stable_s,
+              gap_hold ? "输入 gap 保持中" : "稳定时间不足");
           }
         } else {
           outlier_count_ = 0;
+          have_outlier_first_ = false;
           // 轮式越不可信（自转 / 零速却在动 / 位姿与 twist 不自洽），越快采纳 LIO。
           const MotionWindow win = motionWindow(stamp);
           const double alpha_eff = gatedAlpha(win, twistAt(stamp), confidence_);
@@ -542,6 +600,8 @@ void WheelOdomFusionNode::watchdogCallback()
   }
   if (lio_age > lio_timeout_s_) {
     if (!lio_hold_) {
+      ++lio_gap_count_;
+      markInputGap("LIO_GAP");
       RCLCPP_WARN(
         get_logger(), "LIO 已 %.2f s 无更新，改用轮速外推保持发布（上限 %.1f s）", lio_age,
         lio_hold_s_);
@@ -560,6 +620,8 @@ void WheelOdomFusionNode::watchdogCallback()
   if (wheel_age > wheel_timeout_s_) {
     mode_ = Mode::LIO_ONLY;
     outlier_count_ = 0;
+    have_outlier_first_ = false;
+    markInputGap("WHEEL_GAP");
     RCLCPP_WARN(get_logger(), "轮式里程计已 %.2f s 无有效数据，退化为纯 LIO", wheel_age);
   }
 }
@@ -578,10 +640,14 @@ void WheelOdomFusionNode::publishDiagnostics()
   const char * state = "NORMAL";
   if (lio_stale_) {
     state = "LIO_STALE";
+  } else if (inInputGapHold()) {
+    state = (gap_reason_ == "WHEEL_GAP") ? "WHEEL_GAP_HOLD" : "LIO_GAP_HOLD";
   } else if (lio_hold_) {
     state = "LIO_STALE_HOLD";
   } else if (mode_ == Mode::LIO_ONLY) {
     state = "WHEEL_LOST";
+  } else if (outlier_count_ > 0) {
+    state = "RECOVERY";
   } else if (last_mismatch_) {
     state = "MISMATCH";
   }
@@ -603,6 +669,19 @@ void WheelOdomFusionNode::publishDiagnostics()
   add("mismatch", last_mismatch_ ? "true" : "false");
   add("lio_age_s", std::to_string((this->now() - last_lio_rx_).seconds()));
   add("wheel_age_s", std::to_string((this->now() - last_wheel_rx_).seconds()));
+  add("gap_hold_active", inInputGapHold() ? "true" : "false");
+  add("gap_reason", gap_reason_);
+  if (have_gap_hold_) {
+    add(
+      "gap_hold_remaining_s", std::to_string(
+        std::max(0.0, (gap_hold_until_ - this->now()).seconds())));
+  }
+  add("lio_gap_count", std::to_string(lio_gap_count_));
+  add("wheel_gap_count", std::to_string(wheel_gap_count_));
+  add("gap_rejected_lio_frames", std::to_string(gap_rejected_lio_frames_));
+  add("force_align_count", std::to_string(force_align_count_));
+  add("force_align_rejected_count", std::to_string(force_align_rejected_count_));
+  add("outlier_count", std::to_string(outlier_count_));
 
   arr.status.push_back(st);
   diag_pub_->publish(arr);

@@ -65,16 +65,20 @@ class TunnelAutoAlign(Node):
         self.state = 'idle'
         self.zone = None
         self.latched = set()
-        self.aligned_since = None
         self.state_t0 = 0.0
         self.wheel_speed = None
         self.wheel_time = 0.0
         self.stop_since = None
         self.roll_toggle_sent = False
-        self.target_yaw = 0.0
         self.origin_mode = 4
-        self.last_log_t = 0.0
         self.last_mode_pub = 0.0
+        # 定位单帧跳变保护（借鉴 TDT 对可疑全局位姿先拒绝、稳定后再采用）
+        self.last_valid_pose = None
+        self.jump_candidate = None
+        self.jump_candidate_t0 = 0.0
+        self.jump_candidate_count = 0
+        self.jump_count = 0
+        self.last_jump_log_t = 0.0
         self.timer = self.create_timer(
             1.0 / max(1.0, float(self.get_parameter('rate_hz').value)), self.tick)
         desc = ', '.join(
@@ -134,11 +138,6 @@ class TunnelAutoAlign(Node):
                 'pass_end_s': float(item.get('pass_end_s', area.get('pass_end_s', 1.10))),
                 'exit_lateral_tol': float(item.get('exit_lateral_tol', area.get('exit_lateral_tol', 0.80))),
                 'leave_margin': float(item.get('leave_margin', area.get('leave_margin', 0.40))),
-                'yaw_tol': float(item.get('yaw_tol', area.get('yaw_tol', 0.12))),
-                'yaw_kp': float(item.get('yaw_kp', area.get('yaw_kp', 1.4))),
-                'min_wz': float(item.get('min_wz', area.get('min_wz', 0.08))),
-                'max_wz': float(item.get('max_wz', area.get('max_wz', 0.80))),
-                'angular_sign': float(item.get('angular_sign', area.get('angular_sign', 1.0))),
             })
         return zones
 
@@ -181,12 +180,6 @@ class TunnelAutoAlign(Node):
     def _publish_roll_toggle(self):
         self.roll_pub.publish(Empty())
 
-    def _log(self, text):
-        now = time.monotonic()
-        if now - self.last_log_t >= 0.8:
-            self.last_log_t = now
-            self.get_logger().info(text)
-
     def _poly_info(self, z, x, y):
         verts = z['polygon']
         n = len(verts)
@@ -224,10 +217,6 @@ class TunnelAutoAlign(Node):
         if mode not in (3, 4, 6):
             return
         for z in self.zones:
-            # 锁存解除条件与“完全离开触发区”一致：车体完全离开多边形
-            # (边界外 leave_margin, 默认 0.40m)后才允许同一洞再次触发。
-            if self._left_zone(z, pose[0], pose[1]):
-                self.latched.discard(z['id'])
             if z['id'] in self.latched:
                 continue
             touched, edge_dist = self._entry_touched(z, pose[0], pose[1])
@@ -237,35 +226,85 @@ class TunnelAutoAlign(Node):
             self.latched.add(z['id'])
             self.origin_mode = mode
             self.state_t0 = now
-            self.aligned_since = None
-            dx = z['center'][0] - pose[0]
-            dy = z['center'][1] - pose[1]
-            ax = math.cos(z['axis_yaw'])
-            ay = math.sin(z['axis_yaw'])
-            self.target_yaw = z['axis_yaw'] if (dx * ax + dy * ay) >= 0.0 else wrap(z['axis_yaw'] + math.pi)
             if mode in (3, 4):
                 self.get_logger().info(
-                    f"[{z['id']}] 进入触发区 edge_dist={edge_dist:.2f}m，模式 {mode} -> TUNNEL_ALIGN(6) "
-                    f"target_yaw={math.degrees(self.target_yaw):+.1f}deg")
+                    f"[{z['id']}] 进入触发区 edge_dist={edge_dist:.2f}m，模式 {mode} -> "
+                    f'TUNNEL_ALIGN(6)，由 Nav2 控制穿洞')
                 self._publish_mode(6)
                 self.last_mode_pub = now
                 self.state = 'enter_mode6'
             else:
                 self.get_logger().info(
-                    f"[{z['id']}] 进入触发区 edge_dist={edge_dist:.2f}m，已在 TUNNEL_ALIGN(6) 开始对准")
-                self.state = 'aligning'
+                    f"[{z['id']}] 进入触发区 edge_dist={edge_dist:.2f}m，已在模式 6，由 Nav2 控制穿洞")
+                self.state = 'enter_mode6'
             return
+
+    def _filter_pose(self, pose, now):
+        """拒绝单帧定位跳变；连续稳定超过 0.3 s 后才接受为新位姿。"""
+        if self.last_valid_pose is None:
+            self.last_valid_pose = pose
+            return pose
+        dx = pose[0] - self.last_valid_pose[0]
+        dy = pose[1] - self.last_valid_pose[1]
+        dyaw = wrap(pose[2] - self.last_valid_pose[2])
+        if math.hypot(dx, dy) <= 0.30 and abs(dyaw) <= 0.20:
+            self.last_valid_pose = pose
+            self.jump_candidate = None
+            self.jump_candidate_count = 0
+            return pose
+
+        # 与当前 jump candidate 一致才累计稳定；候选变化则重新计时
+        if self.jump_candidate is not None:
+            cdx = pose[0] - self.jump_candidate[0]
+            cdy = pose[1] - self.jump_candidate[1]
+            cdyaw = wrap(pose[2] - self.jump_candidate[2])
+            if math.hypot(cdx, cdy) <= 0.20 and abs(cdyaw) <= 0.10:
+                self.jump_candidate_count += 1
+            else:
+                self.jump_candidate = pose
+                self.jump_candidate_t0 = now
+                self.jump_candidate_count = 1
+        else:
+            self.jump_candidate = pose
+            self.jump_candidate_t0 = now
+            self.jump_candidate_count = 1
+
+        if (self.jump_candidate_count >= 3 and
+                now - self.jump_candidate_t0 >= 0.30):
+            self.jump_count += 1
+            self.get_logger().warn(
+                f'定位位姿跳变连续稳定，接受新位姿: '
+                f'({pose[0]:+.2f},{pose[1]:+.2f},{math.degrees(pose[2]):+.1f}deg)')
+            self.last_valid_pose = pose
+            self.jump_candidate = None
+            self.jump_candidate_count = 0
+            return pose
+
+        if now - self.last_jump_log_t >= 1.0:
+            self.last_jump_log_t = now
+            self.get_logger().warn(
+                f'忽略定位位姿跳变: Δxy={math.hypot(dx, dy):.2f}m '
+                f'Δyaw={math.degrees(dyaw):+.1f}deg state={self.state} '
+                f'（连续确认 {self.jump_candidate_count} 帧）')
+        return None
 
     def tick(self):
         if not self.enabled:
             return
+        now = time.monotonic()
         pose = self._pose()
         if pose is None:
             return
-        now = time.monotonic()
+        pose = self._filter_pose(pose, now)
+        if pose is None:
+            return
+        for z in self.zones:
+            if self._left_zone(z, pose[0], pose[1]):
+                self.latched.discard(z['id'])
         mode = self.chassis_mode
 
         if self.state == 'idle':
+            self.latched.clear()
             self._select_zone(pose, now)
             return
 
@@ -281,57 +320,24 @@ class TunnelAutoAlign(Node):
                     self._publish_mode(6)
                     self.last_mode_pub = now
                 if now - self.state_t0 > 5.0:
-                    self.get_logger().error(f"[{z['id']}] 切换 TUNNEL_ALIGN(6) 超时，放弃对准")
+                    self.get_logger().error(f"[{z['id']}] 切换模式6超时，放弃穿洞辅助")
                     self.state = 'idle'; self.zone = None
                 return
             if self.lifted is not False:
-                self._publish_twist(0.0)
                 if now - self.state_t0 > 20.0:
                     self.get_logger().error(f"[{z['id']}] 等待 roll 下放超时，恢复 CRUISE(4)")
                     self._publish_mode(self.origin_mode if self.origin_mode in (3, 4) else 4)
                     self._publish_roll_toggle()
                     self.state = 'idle'; self.zone = None
                 return
-            self.state = 'aligning'
-            self.aligned_since = None
-            self.get_logger().info(f"[{z['id']}] roll 已下放，开始自动对准洞轴")
+            self.get_logger().info(
+                f"[{z['id']}] roll 已下放，模式6生效，交由 Nav2 控制穿洞")
+            self.state = 'traversing'
             return
 
-        if self.state == 'aligning':
+        if self.state == 'traversing':
             if mode != 6:
-                self.get_logger().warn(f"[{z['id']}] 对准中途离开 TUNNEL_ALIGN(6)，释放")
-                self.state = 'idle'; self.zone = None
-                return
-            if self.lifted is not False:
-                self._publish_twist(0.0)
-                return
-            yaw = pose[2]
-            err = wrap(self.target_yaw - yaw)
-            if abs(err) <= z['yaw_tol']:
-                if self.aligned_since is None:
-                    self.aligned_since = now
-                if now - self.aligned_since >= 0.3:
-                    self._publish_twist(0.0)
-                    self.get_logger().info(
-                        f"[{z['id']}] 底盘正向已与洞轴平行: yaw={math.degrees(yaw):+.1f}deg "
-                        f"err={math.degrees(err):+.2f}deg，释放 /tunnel_cmd_vel 让 Nav2 继续穿洞")
-                    self.state = 'released'
-                    self.state_t0 = now
-                return
-            self.aligned_since = None
-            wz = z['yaw_kp'] * err
-            wz = max(-z['max_wz'], min(z['max_wz'], wz))
-            if abs(wz) < z['min_wz']:
-                wz = math.copysign(z['min_wz'], wz)
-            wz *= z['angular_sign']
-            self._publish_twist(wz)
-            self._log(
-                f"[{z['id']}] 对准中: yaw={math.degrees(yaw):+.1f}deg err={math.degrees(err):+.1f}deg "
-                f"wz={wz:+.2f}rad/s d={d:.2f}m")
-            return
-
-        if self.state == 'released':
-            if mode != 6:
+                self.get_logger().warn(f"[{z['id']}] 穿洞过程中离开模式6，释放辅助状态")
                 self.state = 'idle'; self.zone = None
                 return
             ax = math.cos(z['axis_yaw'])
@@ -344,7 +350,7 @@ class TunnelAutoAlign(Node):
                 if self.origin_mode in (3, 4):
                     self.get_logger().info(
                         f"[{z['id']}] 已离开模式6触发区域 s={s:.2f}m lat={lat:+.2f}m，"
-                        f'保持 TUNNEL_ALIGN(6) 锁航向，停稳后恢复 CRUISE(4) 并抬 roll')
+                        f'停稳后恢复 CRUISE(4) 并抬 roll')
                     self.state = 'exit_wait_stop'
                     self.state_t0 = now
                     self.stop_since = None

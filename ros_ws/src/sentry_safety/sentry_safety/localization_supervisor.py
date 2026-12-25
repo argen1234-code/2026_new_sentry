@@ -20,10 +20,14 @@ class LocalizationSupervisor(Node):
         self.hold_s = float(self.declare_parameter('hold_s', 2.0).value)
         self.watch_names = list(
             self.declare_parameter(
-                'watch_names', ['localization/gicp']).value)
+                'watch_names', ['localization/gicp', 'localization/fusion']).value)
         self.abnormal_states = list(self.declare_parameter(
             'abnormal_states', ['OBS_WEAK', 'DEGRADED', 'INITIALIZING', 'SUSPECT',
                                 'LOST', 'RESETTING']).value)
+        # 融合输入异常：短时 LIO/wheel gap 只是告警并保持，不立即取消导航；
+        # 持续 LIO_STALE / WHEEL_LOST 才按 hold_s 取消目标。
+        self.fusion_abnormal_states = list(self.declare_parameter(
+            'fusion_abnormal_states', ['LIO_STALE', 'WHEEL_LOST']).value)
         self.cancel_service = str(
             self.declare_parameter(
                 'cancel_service', '/navigate_to_pose/_action/cancel_goal').value)
@@ -35,6 +39,8 @@ class LocalizationSupervisor(Node):
             raise ValueError('diagnostic_timeout_s must be nonnegative and cancel_retry_s positive')
 
         self.state = 'NORMAL'
+        self.component_states = {}
+        self.last_warn_state = None
         self.last_diagnostic_at = self.get_clock().now().nanoseconds / 1e9
         self.abnormal_since = None
         self.cancelled = False
@@ -52,8 +58,15 @@ class LocalizationSupervisor(Node):
         for status in msg.status:
             if status.name in self.watch_names:
                 kv = {item.key: item.value for item in status.values}
-                self.state = kv.get('state', status.message.split(' (', 1)[0].strip())
+                st = kv.get('state', status.message.split(' (', 1)[0].strip())
+                self.component_states[status.name] = st
                 self.last_diagnostic_at = self.get_clock().now().nanoseconds / 1e9
+                if status.name == 'localization/fusion' and st not in (
+                        'NORMAL', 'LIO_STALE', 'WHEEL_LOST'):
+                    if st != self.last_warn_state:
+                        self.last_warn_state = st
+                        self.get_logger().warn(
+                            f'融合状态 {st}（保持相对运动，暂不取消导航）')
 
     def cancel_all_goals(self, now, state):
         self.cancel_sent_at = now
@@ -99,8 +112,18 @@ class LocalizationSupervisor(Node):
             self.discard_cancel_request()
         stale = (self.diagnostic_timeout_s > 0 and
                  now - self.last_diagnostic_at >= self.diagnostic_timeout_s)
-        state = 'DIAGNOSTICS_STALE' if stale else self.state
-        abnormal = stale or state in self.abnormal_states
+        gicp_state = self.component_states.get('localization/gicp', 'NORMAL')
+        fusion_state = self.component_states.get('localization/fusion', 'NORMAL')
+        if stale:
+            state = 'DIAGNOSTICS_STALE'
+        elif gicp_state in self.abnormal_states:
+            state = gicp_state
+        elif fusion_state in self.fusion_abnormal_states:
+            state = fusion_state
+        else:
+            state = 'NORMAL'
+        self.state = state
+        abnormal = state != 'NORMAL'
         if abnormal:
             if self.abnormal_since is None:
                 self.abnormal_since = now

@@ -431,16 +431,17 @@ fp32 chassis_yaw_hold_control(chassis_move_t *chassis_move_yaw_hold, fp32 manual
 
 	if (chassis_move_yaw_hold == NULL) return 0.0f;
 
-	/* 主机 CRUISE 的 YAW_HOLD 语义是“只平移、航向不主动控制”，由模式层显式标记；
-	 * 直接输出 0，航向交给麦轮静摩擦保持。过洞模式 passive=0，仍主动锁航向。 */
+	/* 被动 YAW_HOLD：不主动锁角度；若主机给角速度则按开环角速度输出，不给则输出 0。
+	 * 模式4(CRUISE) 的 chassis_yaw_rate_rps 为 0，行为仍是只平移、航向不主动纠偏；
+	 * 模式6 由主机 yaw_rate 驱动旋转/对准，但零指令时不再主动保持固定航向。 */
 	if (chassis_behaviour_command()->yaw_hold_passive != 0u)
 	{
 		PID_clear(&chassis_move_yaw_hold->chassis_angle_pid);
 		chassis_move_yaw_hold->chassis_yaw_target = chassis_move_yaw_hold->chassis_yaw;
 		chassis_move_yaw_hold->chassis_yaw_set = chassis_move_yaw_hold->chassis_yaw;
-		chassis_move_yaw_hold->chassis_yaw_set_vel = 0.0f;
+		chassis_move_yaw_hold->chassis_yaw_set_vel = manual_wz;
 		chassis_yaw_set_vel_filter_clear(chassis_move_yaw_hold);
-		return 0.0f;
+		return fp32_constrain(manual_wz, -CHASSIS_WZ_MAX_SPEED, CHASSIS_WZ_MAX_SPEED);
 	}
 
 	if (chassis_hwt906_yaw_ready() == 0u)

@@ -197,6 +197,11 @@ small_gicp_relocalization:
     min_source_points: 300
     max_correction_trans: 0.30      # 单次修正平移上限 m
     max_correction_yaw: 0.20        # 单次修正偏航上限 rad（关键：拦 0.5 rad 滑位）
+    # 扫描输入健康 watchdog：断流冻结 map->odom，恢复需连续多帧扫描
+    scan_input_timeout_s: 0.5
+    input_lost_s: 10.0
+    scan_recovery_scans: 3
+    observability_shadow: true
     degraded_after_rejects: 6       # 连续拒绝 ≈3 s 进入 DEGRADED
     # 阶段65 A：启动保持（借鉴东北大学：初始化要求完整位姿、走廊沿轴弱可观不更新）
     startup_hold_dist: 1.5          # 走出 1.5 m 前只接受小修正
@@ -483,6 +488,8 @@ local_costmap:
         tunnel_filter_enabled: true
         tunnel_filter_margin: 0.15
         tunnel_filter_polygon: [-1.20, 0.93, -0.40, 0.93, -0.40, 3.03, -1.20, 3.03]
+        # 洞2沿洞轴四边形，覆盖南段右偏通道（原矩形 x<=6.10 会漏右侧 6.1~6.5 的点）
+        tunnel_filter_polygon_2: [5.45, 5.93, 6.55, 5.93, 6.25, 8.03, 5.15, 8.03]
         mark_threshold: 0
         origin_z: 0.0
         unknown_threshold: 5
@@ -543,6 +550,7 @@ global_costmap:
         tunnel_filter_enabled: true
         tunnel_filter_margin: 0.15
         tunnel_filter_polygon: [-1.20, 0.93, -0.40, 0.93, -0.40, 3.03, -1.20, 3.03]
+        tunnel_filter_polygon_2: [5.45, 5.93, 6.55, 5.93, 6.25, 8.03, 5.15, 8.03]
         centerline_attract_enabled: false
         # 洞轴中心线（map）：从起点侧延伸到洞外终点外侧
         centerline_x1: -0.1790
@@ -612,6 +620,10 @@ planner_server:
       w_euc_cost: 1.0
       w_traversal_cost: 10.0
       w_heuristic_cost: 1.0
+      tunnel_cost_cap_enabled: true
+      tunnel_cost_cap: 40
+      tunnel_cost_polygon: [-1.20, 0.93, -0.40, 0.93, -0.40, 3.03, -1.20, 3.03]
+      tunnel_cost_polygon_2: [5.20, 5.93, 6.10, 5.93, 6.10, 8.03, 5.20, 8.03]
 
 smoother_server:
   ros__parameters:
@@ -767,6 +779,10 @@ wheel_odom_fusion:
     max_wheel_linear_mps: 5.0
     max_wheel_angular_rps: 8.0
     max_wheel_dt_s: 0.5
+    # 输入短时断流/时间戳 gap 保护（借鉴 TDT OBS_DEGRADED）：
+    # gap 后先保持最后可信 offset，用轮速外推，不在保持窗口内强制对齐。
+    input_gap_hold_s: 2.0
+    force_align_min_stable_s: 1.0
     publish_on_lio: False
     tf_lookup_timeout_s: 0.2
     # 置信度门控：轮式越不可信，越快采纳 LIO。alpha 只会被抬高，不会低于基值。

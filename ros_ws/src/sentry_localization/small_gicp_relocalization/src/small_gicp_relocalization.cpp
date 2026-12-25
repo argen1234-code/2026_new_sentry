@@ -68,6 +68,9 @@ SmallGicpRelocalizationNode::SmallGicpRelocalizationNode(const rclcpp::NodeOptio
   this->declare_parameter("init_max_shift", 0.60);
   this->declare_parameter("init_max_shift_yaw", 0.25);
   this->declare_parameter("observability_shadow", false);
+  this->declare_parameter("scan_input_timeout_s", 0.5);
+  this->declare_parameter("input_lost_s", 10.0);
+  this->declare_parameter("scan_recovery_scans", 3);
   this->declare_parameter("degraded_after_rejects", 6);
   this->declare_parameter("reanchor_consistency_trans", 0.05);
   this->declare_parameter("reanchor_consistency_yaw", 0.03);
@@ -109,6 +112,9 @@ SmallGicpRelocalizationNode::SmallGicpRelocalizationNode(const rclcpp::NodeOptio
   this->get_parameter("init_max_shift", init_max_shift_);
   this->get_parameter("init_max_shift_yaw", init_max_shift_yaw_);
   this->get_parameter("observability_shadow", observability_shadow_);
+  this->get_parameter("scan_input_timeout_s", scan_input_timeout_s_);
+  this->get_parameter("input_lost_s", input_lost_s_);
+  this->get_parameter("scan_recovery_scans", scan_recovery_scans_);
   this->get_parameter("degraded_after_rejects", degraded_after_rejects_);
   this->get_parameter("reanchor_consistency_trans", reanchor_consistency_trans_);
   this->get_parameter("reanchor_consistency_yaw", reanchor_consistency_yaw_);
@@ -207,6 +213,26 @@ void SmallGicpRelocalizationNode::loadGlobalMap(const std::string & file_name)
 void SmallGicpRelocalizationNode::registeredPcdCallback(
   const sensor_msgs::msg::PointCloud2::SharedPtr msg)
 {
+  const auto now = this->now();
+  if (last_scan_rx_time_.nanoseconds() > 0) {
+    const double gap = (now - last_scan_rx_time_).seconds();
+    if (gap > scan_input_timeout_s_) {
+      ++scan_gap_count_;
+      input_stale_ = true;
+      input_recovery_ = true;
+      scans_since_gap_ = 0;
+      accumulated_cloud_->clear();
+      RCLCPP_WARN(
+        this->get_logger(),
+        "扫描输入断流 %.2f s：清空累积点云，冻结配准并等待恢复（第 %d 次）",
+        gap, scan_gap_count_);
+    }
+  }
+  last_scan_rx_time_ = now;
+  if (input_recovery_) {
+    ++scans_since_gap_;
+  }
+
   last_scan_time_ = msg->header.stamp;
   current_scan_frame_id_ = msg->header.frame_id;
 
@@ -217,6 +243,45 @@ void SmallGicpRelocalizationNode::registeredPcdCallback(
 
 void SmallGicpRelocalizationNode::performRegistration()
 {
+  const auto now = this->now();
+  if (last_scan_rx_time_.nanoseconds() > 0) {
+    const double scan_age = (now - last_scan_rx_time_).seconds();
+    if (scan_age > input_lost_s_) {
+      if (!input_stale_) {
+        ++scan_gap_count_;
+      }
+      input_stale_ = true;
+      input_recovery_ = true;
+      accumulated_cloud_->clear();
+      publishStatusOnly("LOST", "LOST (INPUT_STALE)");
+      return;
+    }
+    if (scan_age > scan_input_timeout_s_) {
+      if (!input_stale_) {
+        ++scan_gap_count_;
+        RCLCPP_WARN(
+          this->get_logger(),
+          "扫描输入 %.2f s 无更新：冻结 map->odom（OBS_DEGRADED）", scan_age);
+      }
+      input_stale_ = true;
+      input_recovery_ = true;
+      accumulated_cloud_->clear();
+      publishStatusOnly("OBS_DEGRADED", "OBS_DEGRADED (INPUT_STALE)");
+      return;
+    }
+    if (input_recovery_ && scans_since_gap_ < scan_recovery_scans_) {
+      publishStatusOnly("OBS_DEGRADED", "OBS_DEGRADED (INPUT_RECOVERY)");
+      return;
+    }
+    if (input_recovery_ && scans_since_gap_ >= scan_recovery_scans_) {
+      RCLCPP_WARN(
+        this->get_logger(),
+        "扫描输入恢复（连续 %d 帧），退出输入保持", scans_since_gap_);
+      input_recovery_ = false;
+      input_stale_ = false;
+      accumulated_cloud_->clear();
+    }
+  }
   if (accumulated_cloud_->empty()) {
     RCLCPP_WARN(this->get_logger(), "No accumulated points to process.");
     return;
@@ -583,6 +648,38 @@ bool SmallGicpRelocalizationNode::globalRelocalize()
   return false;
 }
 
+void SmallGicpRelocalizationNode::publishStatusOnly(
+  const std::string & state, const std::string & message)
+{
+  diagnostic_msgs::msg::DiagnosticArray arr;
+  arr.header.stamp = this->now();
+  diagnostic_msgs::msg::DiagnosticStatus st;
+  st.name = "localization/gicp";
+  st.hardware_id = "small_gicp";
+  st.level = (state == "NORMAL") ? diagnostic_msgs::msg::DiagnosticStatus::OK
+                                 : diagnostic_msgs::msg::DiagnosticStatus::WARN;
+  st.message = message;
+  auto add = [&st](const std::string & key, const std::string & value) {
+      diagnostic_msgs::msg::KeyValue kv;
+      kv.key = key;
+      kv.value = value;
+      st.values.push_back(kv);
+    };
+  add("state", state);
+  add("inlier_ratio", std::to_string(last_inlier_ratio_));
+  add("correction_m", std::to_string(last_correction_m_));
+  add("correction_yaw_rad", std::to_string(last_correction_yaw_));
+  add("consecutive_rejects", std::to_string(consecutive_rejects_));
+  add("last_accept_age_s", std::to_string((this->now() - last_accept_time_).seconds()));
+  add("input_age_s", last_scan_rx_time_.nanoseconds() > 0
+    ? std::to_string((this->now() - last_scan_rx_time_).seconds()) : std::string("999"));
+  add("input_stale", input_stale_ ? "true" : "false");
+  add("input_recovery", input_recovery_ ? "true" : "false");
+  add("scan_gap_count", std::to_string(scan_gap_count_));
+  arr.status.push_back(st);
+  diag_pub_->publish(arr);
+}
+
 void SmallGicpRelocalizationNode::publishDiagnostics(
   double inlier_ratio, double correction_m, double correction_yaw,
   const small_gicp::RegistrationResult & result)
@@ -595,9 +692,12 @@ void SmallGicpRelocalizationNode::publishDiagnostics(
   st.hardware_id = "small_gicp";
   st.level = degraded_ ? diagnostic_msgs::msg::DiagnosticStatus::WARN
                        : diagnostic_msgs::msg::DiagnosticStatus::OK;
-  const char * state = degraded_ ? "DEGRADED" : (obs_weak_ ? "OBS_WEAK" : "NORMAL");
+  const char * state = degraded_ ? "DEGRADED"
+                                 : (input_stale_ ? "OBS_DEGRADED"
+                                                 : (obs_weak_ ? "OBS_WEAK" : "NORMAL"));
   st.message = degraded_ ? "DEGRADED (map->odom frozen)"
-                         : (obs_weak_ ? "OBS_WEAK (partial observation)" : "NORMAL");
+                         : (input_stale_ ? "OBS_DEGRADED (INPUT_STALE)"
+                                         : (obs_weak_ ? "OBS_WEAK (partial observation)" : "NORMAL"));
   st.level = (degraded_ || obs_weak_) ? diagnostic_msgs::msg::DiagnosticStatus::WARN
                                       : diagnostic_msgs::msg::DiagnosticStatus::OK;
 
@@ -615,6 +715,13 @@ void SmallGicpRelocalizationNode::publishDiagnostics(
   add("correction_yaw_rad", std::to_string(correction_yaw));
   add("consecutive_rejects", std::to_string(consecutive_rejects_));
   add("last_accept_age_s", std::to_string((this->now() - last_accept_time_).seconds()));
+  add("input_age_s", last_scan_rx_time_.nanoseconds() > 0
+    ? std::to_string((this->now() - last_scan_rx_time_).seconds()) : std::string("999"));
+  add("input_stale", input_stale_ ? "true" : "false");
+  add("input_recovery", input_recovery_ ? "true" : "false");
+  add("scan_gap_count", std::to_string(scan_gap_count_));
+  add("registration_converged", result.converged ? "true" : "false");
+  add("registration_error", std::to_string(result.error));
   if (observability_shadow_) {
     using Matrix6 = Eigen::Matrix<double, 6, 6>;
     const Matrix6 hessian = 0.5 * (result.H + result.H.transpose());

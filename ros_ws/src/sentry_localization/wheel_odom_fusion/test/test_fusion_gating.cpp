@@ -16,6 +16,7 @@
 
 #include "wheel_odom_fusion/fusion_core.hpp"
 
+using wheel_odom_fusion::allowForceAlign;
 using wheel_odom_fusion::ConfidenceParams;
 using wheel_odom_fusion::consistencyMismatch;
 using wheel_odom_fusion::gatedAlpha;
@@ -155,4 +156,12 @@ TEST(FusionGating, GatedAlphaKeepsSpinBoostWhenWindowConsistent)
   const Twist2 twist{0.0, 0.0, 0.3};
   EXPECT_NEAR(gatedAlpha(w, twist, p), spinGateAlpha(twist, p), kTol);
   EXPECT_GE(gatedAlpha(w, twist, p), p.alpha);
+}
+
+TEST(FusionGating, ForceAlignRejectedDuringInputGap)
+{
+  EXPECT_FALSE(allowForceAlign(true, 3, 5.0, 3, 1.0));
+  EXPECT_FALSE(allowForceAlign(false, 2, 5.0, 3, 1.0));
+  EXPECT_FALSE(allowForceAlign(false, 3, 0.9, 3, 1.0));
+  EXPECT_TRUE(allowForceAlign(false, 3, 1.0, 3, 1.0));
 }

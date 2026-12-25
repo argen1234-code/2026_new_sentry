@@ -89,6 +89,8 @@ private:
   double max_wheel_linear_mps_{5.0};
   double max_wheel_angular_rps_{8.0};
   double max_wheel_dt_s_{0.5};
+  double input_gap_hold_s_{2.0};
+  double force_align_min_stable_s_{1.0};
   bool publish_on_lio_{false};
   double tf_lookup_timeout_s_{0.2};
 
@@ -112,6 +114,21 @@ private:
   rclcpp::TimerBase::SharedPtr watchdog_timer_;
   rclcpp::Publisher<diagnostic_msgs::msg::DiagnosticArray>::SharedPtr diag_pub_;
   rclcpp::TimerBase::SharedPtr diag_timer_;
+
+  // 输入异常保护（借鉴 TDT OBS_DEGRADED）：短时断流/时间戳 gap 后先保持，
+  // 不在 gap 窗口内用异常 LIO 残差强制对齐。
+  void markInputGap(const std::string & reason);
+  bool inInputGapHold() const;
+  rclcpp::Time gap_hold_until_;
+  std::string gap_reason_;
+  bool have_gap_hold_{false};
+  int lio_gap_count_{0};
+  int wheel_gap_count_{0};
+  int gap_rejected_lio_frames_{0};
+  int force_align_count_{0};
+  int force_align_rejected_count_{0};
+  rclcpp::Time outlier_first_time_;
+  bool have_outlier_first_{false};
 
   // 一致性上报（2026-11-13）：区分「轮速滑了」还是「LIO 漂了」。
   double last_alpha_eff_{0.0};

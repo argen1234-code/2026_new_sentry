@@ -83,21 +83,40 @@ void IntensityVoxelLayer::onInitialize()
 
   tunnel_filter_enabled_ = node->declare_parameter(name_ + ".tunnel_filter_enabled", false);
   tunnel_filter_margin_ = node->declare_parameter(name_ + ".tunnel_filter_margin", 0.0);
-  const auto polygon_flat = node->declare_parameter(
-    name_ + ".tunnel_filter_polygon", std::vector<double>{});
-  tunnel_filter_polygon_map_.clear();
-  for (size_t i = 0; i + 1 < polygon_flat.size(); i += 2) {
-    geometry_msgs::msg::Point p;
-    p.x = polygon_flat[i];
-    p.y = polygon_flat[i + 1];
-    p.z = 0.0;
-    tunnel_filter_polygon_map_.push_back(p);
-  }
-  if (tunnel_filter_enabled_ && tunnel_filter_polygon_map_.size() < 3) {
+  tunnel_filter_polygons_map_.clear();
+  auto add_tunnel_polygon = [&](const std::string & param_name) {
+      const auto flat = node->declare_parameter(param_name, std::vector<double>{});
+      if (flat.empty()) {
+        return;
+      }
+      std::vector<geometry_msgs::msg::Point> polygon;
+      for (size_t i = 0; i + 1 < flat.size(); i += 2) {
+        geometry_msgs::msg::Point p;
+        p.x = flat[i];
+        p.y = flat[i + 1];
+        p.z = 0.0;
+        polygon.push_back(p);
+      }
+      if (polygon.size() < 3) {
+        RCLCPP_WARN(
+          logger_, "%s: %s has <6 values; polygon ignored",
+          name_.c_str(), param_name.c_str());
+        return;
+      }
+      tunnel_filter_polygons_map_.push_back(std::move(polygon));
+    };
+  add_tunnel_polygon(name_ + ".tunnel_filter_polygon");
+  add_tunnel_polygon(name_ + ".tunnel_filter_polygon_2");
+  if (tunnel_filter_enabled_ && tunnel_filter_polygons_map_.empty()) {
     RCLCPP_WARN(
-      logger_, "%s: tunnel_filter_enabled=true but tunnel_filter_polygon has <4 values; disabled",
+      logger_, "%s: tunnel_filter_enabled=true but no valid tunnel_filter_polygon; disabled",
       name_.c_str());
     tunnel_filter_enabled_ = false;
+  }
+  if (tunnel_filter_enabled_) {
+    RCLCPP_INFO(
+      logger_, "%s: tunnel_filter enabled: %zu polygon(s)",
+      name_.c_str(), tunnel_filter_polygons_map_.size());
   }
 
   if (publish_voxel_) {
@@ -181,9 +200,9 @@ void IntensityVoxelLayer::updateBounds(
     raytraceFreespace(obs, min_x, min_y, max_x, max_y);
   }
 
-  tunnel_filter_polygon_global_.clear();
+  tunnel_filter_polygons_global_.clear();
   if (tunnel_filter_enabled_) {
-    tunnel_filter_polygon_global_ = transformTunnelPolygonToGlobal();
+    tunnel_filter_polygons_global_ = transformTunnelPolygonsToGlobal();
   }
 
   // place the new obstacles into a priority queue... each with a priority of zero to begin with
@@ -208,8 +227,8 @@ void IntensityVoxelLayer::updateBounds(
         continue;
       }
 
-      if (!tunnel_filter_polygon_global_.empty() &&
-          isInTunnelFilterRegion(px, py, tunnel_filter_polygon_global_))
+      if (!tunnel_filter_polygons_global_.empty() &&
+          isInAnyTunnelFilterRegion(px, py))
       {
         continue;
       }
@@ -348,11 +367,12 @@ void IntensityVoxelLayer::updateOrigin(double new_origin_x, double new_origin_y)
   origin_y_ = origin_y_ + cell_oy * resolution_;
 }
 
-std::vector<geometry_msgs::msg::Point> IntensityVoxelLayer::transformTunnelPolygonToGlobal() const
+std::vector<std::vector<geometry_msgs::msg::Point>>
+IntensityVoxelLayer::transformTunnelPolygonsToGlobal() const
 {
-  std::vector<geometry_msgs::msg::Point> out;
+  std::vector<std::vector<geometry_msgs::msg::Point>> out;
   if (global_frame_ == "map" || global_frame_.empty()) {
-    return tunnel_filter_polygon_map_;
+    return tunnel_filter_polygons_map_;
   }
   if (tf_ == nullptr) {
     return out;
@@ -360,13 +380,19 @@ std::vector<geometry_msgs::msg::Point> IntensityVoxelLayer::transformTunnelPolyg
   try {
     const auto tf_stamped = tf_->lookupTransform(
       global_frame_, "map", tf2::TimePointZero, tf2::durationFromSec(0.05));
-    for (const auto & p_map : tunnel_filter_polygon_map_) {
-      geometry_msgs::msg::PointStamped in, transformed;
-      in.header.frame_id = "map";
-      in.header.stamp = tf_stamped.header.stamp;
-      in.point = p_map;
-      tf2::doTransform(in, transformed, tf_stamped);
-      out.push_back(transformed.point);
+    out.reserve(tunnel_filter_polygons_map_.size());
+    for (const auto & polygon_map : tunnel_filter_polygons_map_) {
+      std::vector<geometry_msgs::msg::Point> polygon_global;
+      polygon_global.reserve(polygon_map.size());
+      for (const auto & p_map : polygon_map) {
+        geometry_msgs::msg::PointStamped in, transformed;
+        in.header.frame_id = "map";
+        in.header.stamp = tf_stamped.header.stamp;
+        in.point = p_map;
+        tf2::doTransform(in, transformed, tf_stamped);
+        polygon_global.push_back(transformed.point);
+      }
+      out.push_back(std::move(polygon_global));
     }
   } catch (const tf2::TransformException & ex) {
     RCLCPP_WARN_THROTTLE(
@@ -375,6 +401,16 @@ std::vector<geometry_msgs::msg::Point> IntensityVoxelLayer::transformTunnelPolyg
     out.clear();
   }
   return out;
+}
+
+bool IntensityVoxelLayer::isInAnyTunnelFilterRegion(double x, double y) const
+{
+  for (const auto & polygon : tunnel_filter_polygons_global_) {
+    if (isInTunnelFilterRegion(x, y, polygon)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool IntensityVoxelLayer::isInTunnelFilterRegion(

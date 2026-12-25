@@ -182,6 +182,16 @@ struct JumpGateParams
   double yaw_gyro_tolerance_rad{0.05};
 };
 
+/// 输入 gap 恢复后是否允许强制对齐：必须无 gap hold、连续异常帧足够、且异常持续时间足够长。
+inline bool allowForceAlign(
+  bool gap_hold_active, int outlier_count, double outlier_stable_s,
+  int snap_consecutive, double min_stable_s)
+{
+  return !gap_hold_active &&
+         outlier_count >= std::max(1, snap_consecutive) &&
+         outlier_stable_s >= std::max(0.0, min_stable_s);
+}
+
 /// 单步位姿跳变判定。yaw 除绝对值门限外，还与陀螺积分比对（实测差 p99 = 0.0059 rad）。
 inline bool isWheelStepJump(
   const Pose2 & step, double dt, const Twist2 & prev, const Twist2 & cur,

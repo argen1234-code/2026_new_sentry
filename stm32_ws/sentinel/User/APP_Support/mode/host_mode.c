@@ -140,7 +140,7 @@ void host_mode_apply(const host_ctrl_t *host, vehicle_cmd_t *out)
         out->roll_posture_cmd = ROLL_POSTURE_LOWER;
         out->chassis_cmd = CHASSIS_CMD_TRANSLATE_YAW_HOLD;
         out->chassis_requires_lowered = 1u;
-        out->yaw_hold_passive = 0u;
+        out->yaw_hold_passive = 0u;  /* 模式6恢复主动航向闭环，跟踪 Nav2 下发的角速度/航向 */
         out->nav_ff_boost = 1u;
         out->chassis_yaw_rate_rps = (motion_enable != 0u) ? host->yaw_rate_rps : 0.0f;
         out->chassis_vx_mps = (motion_enable != 0u) ? host->vx_mps : 0.0f;

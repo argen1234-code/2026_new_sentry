@@ -50,6 +50,7 @@ private:
   void publishDiagnostics(
     double inlier_ratio, double correction_m, double correction_yaw,
     const small_gicp::RegistrationResult & result);
+  void publishStatusOnly(const std::string & state, const std::string & message);
   bool computeObservationCoverage(double & coverage);
 
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr pcd_sub_;
@@ -108,6 +109,16 @@ private:
   double last_inlier_ratio_{0.0};
   double last_correction_m_{0.0};
   double last_correction_yaw_{0.0};
+  // 输入点云健康 watchdog（借鉴 TDT OBS_DEGRADED）：
+  // 扫描断流时冻结配准/不更新 map->odom，恢复并积累足够扫描后再继续。
+  double scan_input_timeout_s_{0.5};
+  double input_lost_s_{10.0};
+  int scan_recovery_scans_{3};
+  int scans_since_gap_{0};
+  int scan_gap_count_{0};
+  bool input_stale_{false};
+  bool input_recovery_{false};
+  rclcpp::Time last_scan_rx_time_{0, 0, RCL_ROS_TIME};
   // 连续多次配准收敛到同一个「大修正」时，判为真实位移并重新锚定（防止被撞后永久冻结）。
   double reanchor_consistency_trans_;
   double reanchor_consistency_yaw_;
