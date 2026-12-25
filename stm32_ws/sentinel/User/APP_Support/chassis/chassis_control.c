@@ -18,7 +18,8 @@
 #include "robot_param.h"
 #include "remote_control.h"
 #include "user_lib.h"
-#include "../../Communication/legacy/legacy_bridge.h"
+#include "mode_manager.h"
+#include "vehicle_cmd.h"
 #include <math.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -52,8 +53,8 @@ static uint8_t chassis_hwt906_yaw_ready(void)
   */
 uint8_t chassis_control_online(void)
 {
-	/* 遥控离线时，只要上位机链路在线就允许底盘控制（比赛全自动运行）。 */
-	if ((toe_is_error(DBUS_TOE) != 0U) && (legacy_bridge_host_link_active() == 0u)) return 0u;
+	/* 遥控或主机链路至少一路在线时允许底盘控制。 */
+	if (vehicle_mode_link_ready() == 0u) return 0u;
 	if (toe_is_error(CHASSIS_MOTOR1_TOE) != 0U) return 0u;
 	if (toe_is_error(CHASSIS_MOTOR2_TOE) != 0U) return 0u;
 	if (toe_is_error(CHASSIS_MOTOR3_TOE) != 0U) return 0u;
@@ -430,25 +431,16 @@ fp32 chassis_yaw_hold_control(chassis_move_t *chassis_move_yaw_hold, fp32 manual
 
 	if (chassis_move_yaw_hold == NULL) return 0.0f;
 
-	/* [主机导航模式] 巡航（只平移）不做航向纠偏。
-	 * 固件的“底盘航向”= HWT906 − 大yaw关节角，而编码器与头部 IMU 的转速标度差约 1%
-	 * （cruise_dry2_1600：17.6 vs 17.5 °/s），大 yaw 慢扫时会留下约 0.15°/s 的假漂移；
-	 * YAW_HOLD 会去“纠正”这个假漂移，结果底盘被慢慢带着自转。
-	 * 巡航的语义就是“底盘只平移、航向不主动控制”，这里直接输出 0，
-	 * 航向交给麦轮静摩擦保持。 */
+	/* 主机 CRUISE 的 YAW_HOLD 语义是“只平移、航向不主动控制”，由模式层显式标记；
+	 * 直接输出 0，航向交给麦轮静摩擦保持。过洞模式 passive=0，仍主动锁航向。 */
+	if (chassis_behaviour_command()->yaw_hold_passive != 0u)
 	{
-		const host_ctrl_t *host = legacy_bridge_host_ctrl();
-		if ((legacy_bridge_host_link_active() != 0u) &&
-		    (legacy_bridge_rc_override_active() == 0u) &&
-		    (host->mode == LEGACY_HOST_MODE_CRUISE))
-		{
-			PID_clear(&chassis_move_yaw_hold->chassis_angle_pid);
-			chassis_move_yaw_hold->chassis_yaw_target = chassis_move_yaw_hold->chassis_yaw;
-			chassis_move_yaw_hold->chassis_yaw_set = chassis_move_yaw_hold->chassis_yaw;
-			chassis_move_yaw_hold->chassis_yaw_set_vel = 0.0f;
-			chassis_yaw_set_vel_filter_clear(chassis_move_yaw_hold);
-			return 0.0f;
-		}
+		PID_clear(&chassis_move_yaw_hold->chassis_angle_pid);
+		chassis_move_yaw_hold->chassis_yaw_target = chassis_move_yaw_hold->chassis_yaw;
+		chassis_move_yaw_hold->chassis_yaw_set = chassis_move_yaw_hold->chassis_yaw;
+		chassis_move_yaw_hold->chassis_yaw_set_vel = 0.0f;
+		chassis_yaw_set_vel_filter_clear(chassis_move_yaw_hold);
+		return 0.0f;
 	}
 
 	if (chassis_hwt906_yaw_ready() == 0u)
@@ -461,7 +453,8 @@ fp32 chassis_yaw_hold_control(chassis_move_t *chassis_move_yaw_hold, fp32 manual
 		return 0.0f;
 	}
 
-	yaw_rate_set = -manual_wz * CHASSIS_YAW_HOLD_RC_SEN;
+	/* 模式层已把遥控通道换算为角速度（rad/s），这里直接使用。 */
+	yaw_rate_set = manual_wz;
 	yaw_rate_set = chassis_limit_wz_by_lateral_accel(chassis_move_yaw_hold->vx_plan, chassis_move_yaw_hold->vy_plan, yaw_rate_set);
 	yaw_rate_set = fp32_constrain(yaw_rate_set, -CHASSIS_WZ_MAX_SPEED, CHASSIS_WZ_MAX_SPEED);
 
@@ -476,15 +469,6 @@ fp32 chassis_yaw_hold_control(chassis_move_t *chassis_move_yaw_hold, fp32 manual
 	 * 任何航向估计异常最坏也只是慢转，不会再像 probe_2301 那样打满 3.28 rad/s
 	 * 把整车转飞、把 LIO 甩丢。 */
 	wz_limit = CHASSIS_WZ_MAX_SPEED;
-	{
-		const host_ctrl_t *host = legacy_bridge_host_ctrl();
-		if ((legacy_bridge_host_link_active() != 0u) &&
-		    (legacy_bridge_rc_override_active() == 0u) &&
-		    (host->mode == LEGACY_HOST_MODE_CRUISE))
-		{
-			wz_limit = CHASSIS_NAV_YAW_HOLD_MAX_SPEED;
-		}
-	}
 	wz_cmd = chassis_limit_abs(pd_out, wz_limit);
 	if (fabsf(wz_cmd) < CHASSIS_WZ_OUTPUT_DEADBAND)
 	{
@@ -715,7 +699,7 @@ static fp32 Model_Based_Control(uint8_t motor_idx, fp32 set_speed, fp32 ref_spee
 	{
 		friction_ff_scale = CHASSIS_BRAKE_FRICTION_FF_SCALE;
 	}
-	if (chassis_host_nav_active() != 0u)
+	if (chassis_behaviour_command()->nav_ff_boost != 0u)
 	{
 		friction_ff_scale *= CHASSIS_HOST_NAV_FRICTION_FF_SCALE;
 	}

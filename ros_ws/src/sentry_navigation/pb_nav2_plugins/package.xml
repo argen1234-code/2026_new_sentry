@@ -25,6 +25,7 @@
   <depend>nav2_costmap_2d</depend>
   <depend>nav2_behaviors</depend>
   <depend>pluginlib</depend>
+  <depend>nav2_theta_star_planner</depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_cmake_clang_format</test_depend>
@@ -36,5 +37,6 @@
   <export>
     <build_type>ament_cmake</build_type>
     <nav2_core plugin="${prefix}/behavior_plugin.xml" />
+    <nav2_core plugin="${prefix}/planner_plugins.xml" />
   </export>
 </package>

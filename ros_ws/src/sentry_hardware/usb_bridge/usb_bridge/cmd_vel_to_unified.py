@@ -27,6 +27,9 @@ from .protocol import (
     HOST_MODE_SPIN,
     HOST_MODE_STOP,
     HOST_MODE_CRUISE,
+    HOST_MODE_TUNNEL,
+    HOST_MODE_TUNNEL_ALIGN,
+    HOST_MODE_TUNNEL_EXIT,
     STATE_RC_OVERRIDE,
     STATE_RC_PRESENT,
     STATE_TAKEOVER_PENDING,
@@ -91,6 +94,9 @@ class CmdVelToUnified(Node):
         # 1.2 -> 1.88 rad/s，雷达 yaw 与里程计陀螺互相印证）。这里按实测增益压回去，
         # 不烧固件。1/1.70 = 0.59；每 tick 重读，可 `ros2 param set` 现场改。
         self.declare_parameter('wz_gain', 1.0)
+        # 模式6：对准靠 /tunnel_cmd_vel 完成；对准释放后 Nav2 /cmd_vel 是否锁 yaw。
+        # 默认 False：进洞后不再强制锁定洞轴方向，允许 Nav2 角速度控制底盘转向。
+        self.declare_parameter('tunnel_align_lock_yaw', False)
         # 导航基准 = body（雷达/IMU 系）。底盘系与 body 之间差一个云台 yaw：
         #   v_chassis = R(frame_yaw) * R(-gimbal_yaw) * v_body
         # gimbal_yaw = enc_yaw * gimbal_yaw_sign + gimbal_yaw_offset（实车标定项）。
@@ -122,11 +128,16 @@ class CmdVelToUnified(Node):
         self.max_wz = float(self.get_parameter('max_wz').value)
         self.chassis_mode = int(self.get_parameter('chassis_mode').value)
         self.command_timeout = float(self.get_parameter('command_timeout').value)
+        self.tunnel_cmd_timeout = 0.25
         rate = float(self.get_parameter('publish_rate').value)
 
         topic = str(self.get_parameter('cmd_vel_topic').value)
         self.pub = self.create_publisher(UnifiedCmd, '/unified_cmd', 10)
         self.create_subscription(Twist, topic, self.on_cmd_vel, 10)
+        # 过洞模式：外部轮式惯性导航节点直接给 base_footprint 系速度
+        self.last_tunnel_twist = None
+        self.last_tunnel_twist_time = 0.0
+        self.create_subscription(Twist, '/tunnel_cmd_vel', self.on_tunnel_cmd_vel, 10)
         self.create_subscription(GimbalState, '/gimbal/state', self.on_gimbal_state, 10)
         # 主机触发 roll 抬起/收起：与遥控 s1 上->中 等价
         self.roll_toggle_frames = 0
@@ -183,7 +194,8 @@ class CmdVelToUnified(Node):
     def _host_mode(self):
         mode = int(self.get_parameter('host_mode').value)
         if mode not in (HOST_MODE_STOP, HOST_MODE_FOLLOW, HOST_MODE_SPIN, HOST_MODE_HOLD,
-                        HOST_MODE_CRUISE):
+                        HOST_MODE_CRUISE, HOST_MODE_TUNNEL, HOST_MODE_TUNNEL_ALIGN,
+                        HOST_MODE_TUNNEL_EXIT):
             mode = HOST_MODE_STOP
         return mode
 
@@ -202,13 +214,18 @@ class CmdVelToUnified(Node):
         self.last_twist = msg
         self.last_twist_time = time.monotonic()
 
+    def on_tunnel_cmd_vel(self, msg):
+        self.last_tunnel_twist = msg
+        self.last_tunnel_twist_time = time.monotonic()
+
     def on_roll_toggle(self, _msg):
         self.roll_toggle_frames = 5
 
     def on_host_mode(self, msg):
         mode = int(msg.data)
         if mode in (HOST_MODE_STOP, HOST_MODE_FOLLOW, HOST_MODE_SPIN, HOST_MODE_HOLD,
-                    HOST_MODE_CRUISE):
+                    HOST_MODE_CRUISE, HOST_MODE_TUNNEL, HOST_MODE_TUNNEL_ALIGN,
+                    HOST_MODE_TUNNEL_EXIT):
             self.set_parameters([rclpy.parameter.Parameter(
                 'host_mode', rclpy.Parameter.Type.INTEGER, mode)])
         else:
@@ -468,6 +485,74 @@ class CmdVelToUnified(Node):
             self.pub.publish(cmd)
             return
 
+        if mode == HOST_MODE_TUNNEL:
+            # 过洞模式：不使用 Nav2 /cmd_vel，改用轮式惯性导航节点的 /tunnel_cmd_vel
+            # （速度已在 base_footprint 系下）。固件 TUNNEL 不做云台角旋转，
+            # 这里只补 base_footprint -> 底盘轮系的固定安装角。
+            vx_body = 0.0
+            vy_body = 0.0
+            if (self.last_tunnel_twist is not None and
+                    (time.monotonic() - self.last_tunnel_twist_time) <= self.tunnel_cmd_timeout):
+                vx_body = float(self.last_tunnel_twist.linear.x)
+                vy_body = float(self.last_tunnel_twist.linear.y)
+            yaw = float(self.get_parameter('cruise_frame_yaw').value)
+            c, s = math.cos(yaw), math.sin(yaw)
+            scale = float(self.get_parameter('speed_scale').value)
+            vx = self._clamp(scale * (c * vx_body - s * vy_body), self.max_vx)
+            vy = self._clamp(scale * (s * vx_body + c * vy_body), self.max_vy)
+            cmd.vx_mm_s = int(round(vx * 1000.0))
+            cmd.vy_mm_s = int(round(vy * 1000.0))
+            cmd.wz_mdeg_s = 0
+            cmd.chassis_mode = HOST_MODE_TUNNEL
+            cmd.chassis_status = CMD_VALID | CMD_MOTION_ENABLE | CMD_HOST_ONLY
+            self.pub.publish(cmd)
+            return
+
+        if mode in (HOST_MODE_TUNNEL_ALIGN, HOST_MODE_TUNNEL_EXIT):
+            # 洞对准：roll 下放保持；和遥控收 roll 后一样，支持平移 + 旋转控制。
+            # 优先使用 /tunnel_cmd_vel（base_footprint 系，带 angular.z）；
+            # 没有新鲜 /tunnel_cmd_vel 时退回 /cmd_vel（与 CRUISE 同一 body→底盘变换）。
+            now = time.monotonic()
+            vx_body = 0.0
+            vy_body = 0.0
+            wz_body = 0.0
+            if (self.last_tunnel_twist is not None and
+                    (now - self.last_tunnel_twist_time) <= self.tunnel_cmd_timeout):
+                vx_body = float(self.last_tunnel_twist.linear.x)
+                vy_body = float(self.last_tunnel_twist.linear.y)
+                wz_body = float(self.last_tunnel_twist.angular.z)
+                yaw = float(self.get_parameter('cruise_frame_yaw').value)
+            elif (self.last_twist is not None and
+                  (now - self.last_twist_time) <= self.command_timeout):
+                vx_body = float(self.last_twist.linear.x)
+                vy_body = float(self.last_twist.linear.y)
+                if bool(self.get_parameter('tunnel_align_lock_yaw').value):
+                    # 模式6 下 Nav2 /cmd_vel 只取平移，角速度清零，由固件主动锁住
+                    # 已对准的底盘航向；需要主动旋转时走 /tunnel_cmd_vel。
+                    wz_body = 0.0
+                else:
+                    wz_body = float(self.last_twist.angular.z)
+                yaw = (float(self.get_parameter('cruise_frame_yaw').value)
+                       + self._gimbal_physical_yaw())
+            else:
+                yaw = float(self.get_parameter('cruise_frame_yaw').value)
+            c, s = math.cos(yaw), math.sin(yaw)
+            scale = float(self.get_parameter('speed_scale').value)
+            vx = self._clamp(scale * (c * vx_body - s * vy_body), self.max_vx)
+            vy = self._clamp(scale * (s * vx_body + c * vy_body), self.max_vy)
+            wz = self._clamp(
+                float(self.get_parameter('sign_wz').value)
+                * float(self.get_parameter('wz_gain').value)
+                * wz_body,
+                self.max_wz)
+            cmd.vx_mm_s = int(round(vx * 1000.0))
+            cmd.vy_mm_s = int(round(vy * 1000.0))
+            cmd.wz_mdeg_s = int(round(wz * 180000.0 / math.pi))
+            cmd.chassis_mode = mode
+            cmd.chassis_status = CMD_VALID | CMD_MOTION_ENABLE | CMD_HOST_ONLY
+            self.pub.publish(cmd)
+            return
+
         # 抬起才准导航：翻译模式在 roll 未抬起时一律发 STOP（固件也有闸门，双保险）
         if mode == HOST_MODE_CRUISE and not self.gimbal_lifted:
             cmd.chassis_mode = HOST_MODE_STOP
@@ -545,6 +630,9 @@ class CmdVelToUnified(Node):
                       * self._effective_spin())
             else:
                 wz = self._yaw_track_wz()
+        elif mode == HOST_MODE_TUNNEL:
+            # 过洞：大 yaw 由固件锁在安全角，不下发角速度。
+            wz = 0.0
 
         cmd.vx_mm_s = int(round(vx * 1000.0))
         cmd.vy_mm_s = int(round(vy * 1000.0))

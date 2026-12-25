@@ -129,6 +129,20 @@ def generate_launch_description():
             default_value="3.14",
             description="CRUISE/HOLD 下大 yaw 绕世界 yaw 的扫描角速度，rad/s（物理逆时针为正；3.14=180°/s，2 s/圈，与北极熊默认一致）",
         ),
+        DeclareLaunchArgument("host_mode", default_value="1",
+                              description="初始主机模式：1=FOLLOW, 4=CRUISE, 5=TUNNEL, 6=TUNNEL_ALIGN"),
+        DeclareLaunchArgument(
+            "auto_tunnel_align",
+            default_value="false",
+            description="TUNNEL_ALIGN(6) 下靠近洞口时自动把底盘正向对准洞轴（新图需重新标定隧道后再启用）",
+        ),
+        DeclareLaunchArgument("tunnel_align_map", default_value="lab_new_1224",
+                              description="tunnel_auto_align 使用的 map_profiles 地图名"),
+        DeclareLaunchArgument("wz_gain", default_value="0.80"),
+        DeclareLaunchArgument("speed_scale", default_value="1.7"),
+        DeclareLaunchArgument("max_vx", default_value="1.4"),
+        DeclareLaunchArgument("max_vy", default_value="1.2"),
+        DeclareLaunchArgument("max_wz", default_value="1.3"),
         DeclareLaunchArgument(
             "enable_decision",
             default_value="true",
@@ -191,15 +205,32 @@ def generate_launch_description():
             "enable_motion": LaunchConfiguration("enable_motion"),
             "auto_lift_roll": LaunchConfiguration("auto_lift_roll"),
             "auto_nav_ready": LaunchConfiguration("auto_nav_ready"),
+            "host_mode": LaunchConfiguration("host_mode"),
             "nav_mode": LaunchConfiguration("nav_mode"),
             "dry_run": LaunchConfiguration("dry_run"),
             "gimbal_spin_rate": LaunchConfiguration("gimbal_spin_rate"),
+            "wz_gain": LaunchConfiguration("wz_gain"),
+            "speed_scale": LaunchConfiguration("speed_scale"),
+            "max_vx": LaunchConfiguration("max_vx"),
+            "max_vy": LaunchConfiguration("max_vy"),
+            "max_wz": LaunchConfiguration("max_wz"),
         }, condition=LaunchConfigurationEquals("chassis_transport", "usb")),
         # 定位安全监督（对齐东北大学 TDT 的"失败可检测、输出有界"）：
         # localization/gicp 处于 OBS_WEAK/DEGRADED 超过 2 s 就取消导航目标并停车。
         Node(package="sentry_safety", executable="localization_supervisor",
              name="localization_supervisor", output="screen",
              parameters=[{"hold_s": 2.0, "enabled": True}]),
+        # 洞口自动对准：仅 TUNNEL_ALIGN(6) 且靠近洞口时接管 /tunnel_cmd_vel 旋转底盘
+        Node(package="sentry_bringup", executable="tunnel_auto_align.py",
+             name="tunnel_auto_align", output="screen",
+             condition=IfCondition(LaunchConfiguration("auto_tunnel_align")),
+             parameters=[{
+                 "enabled": True,
+                 "map_name": LaunchConfiguration("tunnel_align_map"),
+                 "config_file": os.path.join(
+                     get_package_share_directory("sentry_bringup"),
+                     "config", "tunnel_points.yaml"),
+             }]),
         # 遥控接管守卫：遥控上电立即停掉整套导航栈，之后不自动恢复（安全策略）
         Node(package="sentry_safety", executable="rc_takeover_guard",
              name="rc_takeover_guard", output="screen",

@@ -1,0 +1,98 @@
+# 过洞固定点动作表（按先验地图维护）
+# 每条 action 是一次有向过洞：
+#   entry: 入洞点（位置/朝向阈值命中后触发）
+#   exit:  出洞点（过洞结束后在此附近做 GICP 重定位）
+#   direction: 洞轴/前进方向（map yaw，rad）
+#   distance:  洞内轮式里程计直行距离（m）
+# 2 条隧道 × 2 个方向 = 4 条 action；每条一条 entry + 一条 exit，共 8 个标定点。
+# 下面的 sim_* 是 lab_new_1224 起点前方 5m 空地的模拟动作，实际比赛场地图请按现场标定替换。
+
+maps:
+  lab_new_1224:
+    actions:
+      - id: tunnel_forward
+        entry: {x: -0.3830, y: 0.7804, yaw: 1.7348}
+        exit: {x: -0.6932, y: 2.6549, yaw: 1.7348}
+        final: {x: -0.8483, y: 3.5922, yaw: 1.7348}
+        direction: 1.7348
+        distance: 1.90
+        tunnel_speed: 0.35
+        entry_pos_tol: 0.20
+        entry_yaw_tol: 0.08
+        align_tol: 0.08
+        exit_pos_tol: 0.35
+        exit_yaw_tol: 0.30
+        gicp_min_inlier: 0.85
+        gicp_search_radius: 0.35
+      - id: sim_forward
+        entry: {x: 1.4437, y: 0.3087, yaw: 0.201}
+        exit: {x: 3.4034, y: 0.7080, yaw: 0.201}
+        direction: 0.201
+        distance: 2.0
+        tunnel_speed: 0.6
+        entry_pos_tol: 0.25
+        entry_yaw_tol: 0.20
+        exit_pos_tol: 0.25
+        exit_yaw_tol: 0.20
+        gicp_min_inlier: 0.85
+        gicp_search_radius: 0.30
+      - id: sim_reverse
+        entry: {x: 3.4034, y: 0.7080, yaw: 3.3426}
+        exit: {x: 1.4437, y: 0.3087, yaw: 3.3426}
+        direction: 3.3426
+        distance: 2.0
+        tunnel_speed: 0.6
+        entry_pos_tol: 0.25
+        entry_yaw_tol: 0.20
+        exit_pos_tol: 0.25
+        exit_yaw_tol: 0.20
+        gicp_min_inlier: 0.85
+        gicp_search_radius: 0.30
+
+# 到洞附近自动对准（TUNNEL_ALIGN 模式 6 生效）：车体 base_footprint yaw 与洞轴平行
+align_areas:
+  map_test_scene:
+    zones:
+      - id: tunnel_1
+        polygon: [[0.1725, 0.9075], [-1.0400, 0.0825], [-1.1525, 2.9075], [-1.3275, 3.7950], [-0.2400, 2.9825]]
+        axis_yaw: 1.6106
+        entry_trigger_dist: 0.0
+        leave_margin: 0.40
+        trigger_radius: 1.35
+        exit_radius: 1.65
+        pass_end_s: 1.10
+        exit_lateral_tol: 0.80
+        yaw_tol: 0.12
+        yaw_kp: 1.4
+        min_wz: 0.08
+        max_wz: 0.80
+        angular_sign: 1.0
+      - id: tunnel_2
+        polygon: [[4.9475, 8.0700], [6.2850, 8.7450], [6.0975, 8.1200], [6.2850, 6.2825], [6.5475, 5.3825], [5.3725, 5.9825]]
+        axis_yaw: 1.7221
+        entry_trigger_dist: 0.0
+        leave_margin: 0.40
+        trigger_radius: 1.35
+        exit_radius: 1.65
+        pass_end_s: 1.22
+        exit_lateral_tol: 0.80
+        yaw_tol: 0.12
+        yaw_kp: 1.4
+        min_wz: 0.08
+        max_wz: 0.80
+        angular_sign: 1.0
+
+  lab_new_1224:
+    # 起点左后方洞：由四个点击点围成的区域
+    polygon: [[-0.8038, 1.3502], [-0.8956, 2.2044], [-0.3325, 2.1301], [-0.1204, 1.1859]]
+    # 洞轴方向（map yaw，rad，约 99.4°）；平行允许 ±180°
+    axis_yaw: 1.7348
+    trigger_radius: 1.35
+    exit_radius: 1.65
+    pass_end_s: 1.10        # 沿洞轴越过北端后才恢复 CRUISE
+    exit_lateral_tol: 0.80  # 横向偏离洞轴过大不复位
+    yaw_tol: 0.12
+    yaw_kp: 1.4
+    min_wz: 0.08
+    max_wz: 0.80
+    angular_sign: 1.0

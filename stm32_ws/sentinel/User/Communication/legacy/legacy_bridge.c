@@ -19,6 +19,8 @@
 #include "chassis_task.h"
 #include "detect_task.h"
 #include "gimbal_behaviour.h"
+#include "mode_manager.h"
+#include "vehicle_cmd.h"
 #include "gimbal_task.h"
 #include "hwt_imu.h"
 #include "motor_feedback.h"
@@ -121,7 +123,7 @@ static void bridge_on_frame(const legacy_frame_t *frame, void *user)
         /* 上位机专用模式：未知编号一律按 STOP 处理（安全优先） */
         /* 模式表与遥控共用：0 STOP / 1 FOLLOW / 2 SPIN / 3 HOLD 驻守 / 4 CRUISE 巡航；未知一律 STOP */
         s_ctrl.mode = ((cmd.chassis_mode >= LEGACY_HOST_MODE_STOP) &&
-                       (cmd.chassis_mode <= LEGACY_HOST_MODE_CRUISE)) ?
+                       (cmd.chassis_mode <= LEGACY_HOST_MODE_TUNNEL_EXIT)) ?
                       (uint8_t)cmd.chassis_mode : (uint8_t)LEGACY_HOST_MODE_STOP;
 
         s_ctrl.vx_mps = (float)cmd.vx_mm_s * 0.001f;
@@ -233,13 +235,13 @@ static uint8_t bridge_state_status(uint32_t now_ms)
     }
     if (s_rc_override != 0u) status |= LEGACY_STATE_RC_OVERRIDE;
     if (!gimbal_roll_is_lifted()) status |= LEGACY_STATE_STOWED;
-    if (gimbal_takeover_pending_is_active()) status |= LEGACY_STATE_TAKEOVER_PENDING;
+    if (vehicle_takeover_pending_is_active() != 0u) status |= LEGACY_STATE_TAKEOVER_PENDING;
     return status;
 }
 
 static uint8_t bridge_mode_byte(void)
 {
-    const uint8_t gimbal = (uint8_t)(gimbal_total_mode_get() & 0x0Fu);
+    const uint8_t gimbal = (uint8_t)(vehicle_mode_report_get() & 0x0Fu);
     const uint8_t chassis = (uint8_t)((uint8_t)chassis_move.chassis_mode & 0x0Fu);
     return (uint8_t)((gimbal << 4) | chassis);
 }
@@ -302,6 +304,9 @@ static uint8_t bridge_send_roll_debug(uint32_t now_ms)
     const gimbal_motor_t *roll_motor = &gimbal_control.roll;
     uint16_t flags = 0u;
 
+    vehicle_cmd_t cmd;
+
+    vehicle_cmd_get(&cmd);
     if (gimbal_control.behaviour_state.roll_target_lifted) flags |= 0x0001u;
     if (gimbal_control.behaviour_state.roll_motion_active) flags |= 0x0002u;
     if (roll_motor->control_allowed) flags |= 0x0004u;
@@ -309,8 +314,8 @@ static uint8_t bridge_send_roll_debug(uint32_t now_ms)
     if (gimbal_control.behaviour_state.roll_lifted) flags |= 0x0010u;
     if (legacy_bridge_host_link_active() != 0u) flags |= 0x0020u;
     if (s_rc_override != 0u) flags |= 0x0040u;
-    if (gimbal_control.behaviour_state.friction_enabled) flags |= 0x0080u;
-    if (gimbal_control.behaviour_state.strum_enabled) flags |= 0x0100u;
+    if (cmd.shooter_friction_enable != 0u) flags |= 0x0080u;
+    if (cmd.shooter_strum_enable != 0u) flags |= 0x0100u;
 
     legacy_write_u32(&payload[0], now_ms);
     legacy_write_i32(&payload[4], (int32_t)(roll->fdb.pos * BRIDGE_RAD_TO_UDEG));

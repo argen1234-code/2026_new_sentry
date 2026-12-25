@@ -10,7 +10,7 @@
 #include "detect_task.h"
 #include "robot_param.h"
 #include "user_lib.h"
-#include "../../Communication/legacy/legacy_bridge.h"
+#include "../mode/mode_manager.h"
 #include <string.h>
 
 #if (ROBOT_GIMBAL == ROBOT_GIMBAL_YAW_PITCH_DIRECT)
@@ -97,9 +97,8 @@ __attribute__((used)) void gimbal_set_mode(gimbal_control_t *control)
         return;
     }
     gimbal_behaviour_mode_set(control);
-    /* 遥控离线时，只要上位机链路在线就允许云台/roll 保持（比赛全自动运行）。 */
-    remote_ready = (uint8_t)((!toe_is_error(DBUS_TOE)) ||
-                             (legacy_bridge_host_link_active() != 0u));
+    /* 遥控或主机链路至少一路在线时允许云台/roll 保持。 */
+    remote_ready = vehicle_mode_link_ready();
     roll_hold = (uint8_t)(gimbal_roll_control_is_allowed() && (gimbal_roll_motion_is_active() || !gimbal_roll_is_lifted()));
 
     control->gimbal_yaw_motor.control_allowed = (uint8_t)(remote_ready && gimbal_feedback_ready(GIMBAL_AXIS_YAW) && imu != NULL && imu->angle.yaw_init_flag != 0U);
@@ -282,9 +281,8 @@ __attribute__((used)) void gimbal_send_cmd(gimbal_control_t *control)
         return;
     }
 
-    /* 同上：遥控离线但有主机链路时，云台仍可输出（否则 roll 会掉下来）。 */
-    remote_ready = (uint8_t)((!toe_is_error(DBUS_TOE)) ||
-                             (legacy_bridge_host_link_active() != 0u));
+    /* 遥控或主机链路至少一路在线时，云台仍可输出（否则 roll 会掉下来）。 */
+    remote_ready = vehicle_mode_link_ready();
 
     /* 保留现有顺序，优先发送 CAN2 小 yaw 电流帧。 */
     control->small_yaw.current_cmd_raw = 0;

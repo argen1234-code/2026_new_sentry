@@ -159,15 +159,12 @@ typedef struct
 
 typedef struct
 {
-    uint8_t total_mode;
     bool roll_lifted;
     bool roll_target_lifted;
     bool roll_motion_active;
     bool roll_state_initialized;
     bool roll_control_allowed;
     bool roll_safe_yaw_pending;
-    bool friction_enabled;
-    bool strum_enabled;
 } gimbal_behaviour_state_t;
 
 typedef struct gimbal_control_t

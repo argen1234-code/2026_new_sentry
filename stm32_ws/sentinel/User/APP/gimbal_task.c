@@ -7,6 +7,7 @@
 
 #include "gimbal_task.h"
 #include "gimbal_behaviour.h"
+#include "mode_manager.h"
 #include "hwt_imu.h"
 #include "bsp_fdcan.h"
 #include "detect_task.h"
@@ -56,10 +57,12 @@ static void gimbal_task(void *pvParameters)
     vTaskDelay(GIMBAL_TASK_INIT_TIME);
     gimbal_init(&gimbal_control);
     shoot_init();
+    vehicle_mode_init();
     last_wake_time = xTaskGetTickCount();
 
     while (1)
     {
+        vehicle_mode_update();
         gimbal_set_mode(&gimbal_control);
         gimbal_mode_change_control_transit(&gimbal_control);
         gimbal_feedback_update(&gimbal_control);

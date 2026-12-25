@@ -204,6 +204,8 @@ protected:
     unsigned char * hit_cost = nullptr, unsigned int * hit_mx = nullptr,
     unsigned int * hit_my = nullptr);
 
+  bool isFootprintInCollision(const geometry_msgs::msg::PoseStamped & pose);
+
 private:
   /**
    * @brief Applies curvature based speed limitation

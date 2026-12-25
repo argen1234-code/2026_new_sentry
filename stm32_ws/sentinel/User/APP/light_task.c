@@ -14,6 +14,7 @@
 #include "cmsis_os.h"
 #include "detect_task.h"
 #include "gimbal_behaviour.h"
+#include "mode_manager.h"
 #include "shoot_task.h"
 
 /* 灯位状态定义：0=DBUS在线，1=底盘电机，2=云台电机，3=摩擦轮，4=自瞄，5=机器人模式，6=底盘模式，7=云台模式，8=发射热量，9=心跳。 */
@@ -297,21 +298,21 @@ static void light_render_online_status(void)
 /* 刷新 5 号灯，显示机器人总模式。 */
 static void light_render_robot_mode(void)
 {
-    switch (gimbal_total_mode_get())
+    switch (vehicle_mode_report_get())
     {
-        case GIMBAL_TOTAL_MOTIONLESS:
+        case VEHICLE_REPORT_MOTIONLESS:
             light_set_pixel(LIGHT_ROBOT_MODE_LED, LIGHT_LOW, 0U, 0U);
             break;
 
-        case GIMBAL_TOTAL_FOLLOW:
+        case VEHICLE_REPORT_FOLLOW:
             light_set_pixel(LIGHT_ROBOT_MODE_LED, 0U, LIGHT_MID, 0U);
             break;
 
-        case GIMBAL_TOTAL_SPIN:
+        case VEHICLE_REPORT_SPIN:
             light_set_pixel(LIGHT_ROBOT_MODE_LED, LIGHT_LOW, 0U, LIGHT_MID);
             break;
 
-        case GIMBAL_TOTAL_AUTO_SENTINEL:
+        case VEHICLE_REPORT_AUTO_SENTINEL:
             light_set_pixel(LIGHT_ROBOT_MODE_LED, 0U, LIGHT_MID, LIGHT_MID);
             break;
 

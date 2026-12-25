@@ -55,6 +55,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     ${SENT}/User/APP
     ${SENT}/User/APP_Support
     ${SENT}/User/APP_Support/common
+    ${SENT}/User/APP_Support/mode
     ${SENT}/User/APP_Support/gimbal
     ${SENT}/User/APP_Support/chassis
     ${SENT}/User/APP_Support/shoot

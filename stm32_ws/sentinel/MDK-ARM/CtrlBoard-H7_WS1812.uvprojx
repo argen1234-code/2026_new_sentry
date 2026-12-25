@@ -340,7 +340,7 @@
               <MiscControls>--wchar32 --enum_is_int</MiscControls>
               <Define>USE_HAL_DRIVER,STM32H723xx,USE_PWR_LDO_SUPPLY</Define>
               <Undefine></Undefine>
-              <IncludePath>../Core/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32H7xx/Include;../Drivers/CMSIS/Include;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F;../Drivers/CMSIS/RTOS2/Include;../User/APP;../User/APP_Support;../User/APP_Support/common;../User/APP_Support/gimbal;../User/APP_Support/chassis;../User/APP_Support/shoot;../User/APP_Support/power_control;../User/BSP;../User/Devices;../User/Algorithm;../User/Algorithm/Include;../User/Communication/core;../User/Communication/channel/gimbal;../User/Communication/channel/camera;../User/Communication/channel/time_sync;../User/Communication/example/device;../User/Communication/example/shared;../User/Communication/legacy;../USB_DEVICE/App;../USB_DEVICE/Target;../Middlewares/ST/STM32_USB_Device_Library/Core/Inc;../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc</IncludePath>
+              <IncludePath>../Core/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc;../Drivers/STM32H7xx_HAL_Driver/Inc/Legacy;../Drivers/CMSIS/Device/ST/STM32H7xx/Include;../Drivers/CMSIS/Include;../Middlewares/Third_Party/FreeRTOS/Source/include;../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS_V2;../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F;../Drivers/CMSIS/RTOS2/Include;../User/APP;../User/APP_Support;../User/APP_Support/common;../User/APP_Support/mode;../User/APP_Support/gimbal;../User/APP_Support/chassis;../User/APP_Support/shoot;../User/APP_Support/power_control;../User/BSP;../User/Devices;../User/Algorithm;../User/Algorithm/Include;../User/Communication/core;../User/Communication/channel/gimbal;../User/Communication/channel/camera;../User/Communication/channel/time_sync;../User/Communication/example/device;../User/Communication/example/shared;../User/Communication/legacy;../USB_DEVICE/App;../USB_DEVICE/Target;../Middlewares/ST/STM32_USB_Device_Library/Core/Inc;../Middlewares/ST/STM32_USB_Device_Library/Class/CDC/Inc</IncludePath>
             </VariousControls>
           </Cads>
           <Aads>
@@ -1337,6 +1337,11 @@
               <FilePath>..\User\APP_Support\common\robot_map.h</FilePath>
             </File>
             <File>
+              <FileName>vehicle_cmd.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\User\APP_Support\common\vehicle_cmd.h</FilePath>
+            </File>
+            <File>
               <FileName>robot_param.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\User\APP_Support\common\robot_param.h</FilePath>
@@ -1500,6 +1505,41 @@
               <FileName>shoot.h</FileName>
               <FileType>5</FileType>
               <FilePath>..\User\APP_Support\shoot\shoot.h</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>APP_Support/mode</GroupName>
+          <Files>
+            <File>
+              <FileName>host_mode.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\APP_Support\mode\host_mode.c</FilePath>
+            </File>
+            <File>
+              <FileName>host_mode.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\User\APP_Support\mode\host_mode.h</FilePath>
+            </File>
+            <File>
+              <FileName>mode_manager.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\APP_Support\mode\mode_manager.c</FilePath>
+            </File>
+            <File>
+              <FileName>mode_manager.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\User\APP_Support\mode\mode_manager.h</FilePath>
+            </File>
+            <File>
+              <FileName>rc_mode.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\User\APP_Support\mode\rc_mode.c</FilePath>
+            </File>
+            <File>
+              <FileName>rc_mode.h</FileName>
+              <FileType>5</FileType>
+              <FilePath>..\User\APP_Support\mode\rc_mode.h</FilePath>
             </File>
           </Files>
         </Group>

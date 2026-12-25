@@ -112,6 +112,7 @@ setsid ros2 launch sentry_bringup sentry.launch.py \
     slam:=true chassis_transport:=usb enable_motion:=true \
     enable_referee:=false enable_decision:=false \
     auto_lift_roll:=true auto_nav_ready:=true nav_mode:=4 gimbal_spin_rate:=3.14 \
+    speed_scale:=0.85 max_vx:=0.7 max_vy:=0.6 max_wz:=0.65 \
     visualization:=rviz \
     > "$LOG" 2>&1 &
 STACK_PID=$!

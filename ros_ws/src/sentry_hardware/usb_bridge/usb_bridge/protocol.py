@@ -33,6 +33,9 @@ HOST_MODE_TRANSLATE = HOST_MODE_FOLLOW  # 兼容旧名
 HOST_MODE_SPIN = 2
 HOST_MODE_HOLD = 3    # 驻守：AUTO_SENTINEL（小 yaw 扫描）+ 底盘小陀螺（需 roll 已抬起）
 HOST_MODE_CRUISE = 4  # 巡航：底盘只平移（锁航向）+ 大 yaw 由主机角速度驱动（需 roll 已抬起）
+HOST_MODE_TUNNEL = 5  # 过洞：roll 下放并保持，大 yaw 锁安全角，底盘平移 + 航向保持
+HOST_MODE_TUNNEL_ALIGN = 6  # 洞对准：roll 下放并保持，底盘平移 + 主机角速度旋转对准
+HOST_MODE_TUNNEL_EXIT = 7   # 出洞过渡：主动锁 yaw、禁止平移，允许抬 roll
 
 # 上位机控制帧（UnifiedCmd）使用的模式计数字段含义：
 #   vx_mm_s / vy_mm_s : 底盘平移（车体系）

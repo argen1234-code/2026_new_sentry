@@ -1,0 +1,44 @@
+# 地图配置：启动入口只传 map:=<name>，所有数值与路径集中在此处维护。
+# map_yaml / prior_pcd 相对 pb2025_nav_bringup 的 share 目录解析。
+maps:
+  map_test_scene:
+    map_yaml: map/reality/map_test_scene_edit.yaml
+    prior_pcd: pcd/reality/map_test_scene_edit.pcd
+    ref_x: 0.0595
+    ref_y: 0.0419
+    ref_yaw: 0.0815
+    # 以下目标点为旧图同房间位置占位（已确认在新图 free），可后续按新场地重填
+    gx: 2.575
+    gy: 4.375
+    yaw_out: 3.018
+    bx: 0.075
+    by: -0.075
+    yaw_back: 0.193
+
+  lab_new_1224:
+    # 规划用可通行图：四个点围成的隧道区域内占用/未知格已刷为 free；原始 lab_new_1224.pgm 保留。
+    map_yaml: map/reality/lab_new_1224_passable.yaml
+    # 四个点围成的隧道区域内高于地面的障碍点已从先验 PCD 剔除；原始 lab_new_1224.pcd 保留。
+    prior_pcd: pcd/reality/lab_new_1224_passable.pcd
+    ref_x: -0.0261
+    ref_y: 0.0092
+    ref_yaw: 0.201
+    gx: 2.575
+    gy: 4.375
+    yaw_out: 3.018
+    bx: 0.075
+    by: -0.075
+    yaw_back: 0.193
+
+  lab_1124:
+    map_yaml: map/reality/lab_1124.yaml
+    prior_pcd: pcd/reality/lab_1124.pcd
+    ref_x: -0.05
+    ref_y: -0.05
+    ref_yaw: -1.18
+    gx: 2.10
+    gy: -5.02
+    yaw_out: -1.174
+    bx: -0.15
+    by: 0.46
+    yaw_back: -1.174

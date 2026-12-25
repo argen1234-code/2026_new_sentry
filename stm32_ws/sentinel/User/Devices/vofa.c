@@ -4,6 +4,7 @@
 #include "chassis_task.h"
 #include "gimbal_task.h"
 #include "gimbal_behaviour.h"
+#include "mode_manager.h"
 #include "gimbal_control.h"
 #include "shoot_task.h"
 #include "detect_task.h"
@@ -286,7 +287,7 @@ void VOFA_SendSmallYawDebug(void)
                 (float)gimbal_roll_motion_is_active(),
                 (float)gimbal_roll_is_lifted(),
                 (float)gimbal_roll_target_is_lifted(),
-                (float)gimbal_total_mode_get(),
+                (float)vehicle_mode_report_get(),
                 (float)gimbal_small_yaw_control_is_allowed(),
                 (float)gimbal_control.small_yaw.motor.control_allowed,
                 (float)yaw_mode_non_raw,

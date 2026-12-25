@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "sensor_msgs/point_cloud2_iterator.hpp"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 
 #define VOXEL_BITS 16
 
@@ -71,6 +72,33 @@ void IntensityVoxelLayer::onInitialize()
   }
   mark_threshold_ = node->declare_parameter(name_ + ".mark_threshold", 0);
   publish_voxel_ = node->declare_parameter(name_ + ".publish_voxel_map", false);
+  centerline_attract_enabled_ =
+    node->declare_parameter(name_ + ".centerline_attract_enabled", false);
+  cl_x1_ = node->declare_parameter(name_ + ".centerline_x1", 0.0);
+  cl_y1_ = node->declare_parameter(name_ + ".centerline_y1", 0.0);
+  cl_x2_ = node->declare_parameter(name_ + ".centerline_x2", 0.0);
+  cl_y2_ = node->declare_parameter(name_ + ".centerline_y2", 0.0);
+  cl_half_width_ = node->declare_parameter(name_ + ".centerline_half_width", 0.65);
+  cl_max_cost_ = node->declare_parameter(name_ + ".centerline_max_cost", 220.0);
+
+  tunnel_filter_enabled_ = node->declare_parameter(name_ + ".tunnel_filter_enabled", false);
+  tunnel_filter_margin_ = node->declare_parameter(name_ + ".tunnel_filter_margin", 0.0);
+  const auto polygon_flat = node->declare_parameter(
+    name_ + ".tunnel_filter_polygon", std::vector<double>{});
+  tunnel_filter_polygon_map_.clear();
+  for (size_t i = 0; i + 1 < polygon_flat.size(); i += 2) {
+    geometry_msgs::msg::Point p;
+    p.x = polygon_flat[i];
+    p.y = polygon_flat[i + 1];
+    p.z = 0.0;
+    tunnel_filter_polygon_map_.push_back(p);
+  }
+  if (tunnel_filter_enabled_ && tunnel_filter_polygon_map_.size() < 3) {
+    RCLCPP_WARN(
+      logger_, "%s: tunnel_filter_enabled=true but tunnel_filter_polygon has <4 values; disabled",
+      name_.c_str());
+    tunnel_filter_enabled_ = false;
+  }
 
   if (publish_voxel_) {
     voxel_pub_ = node->create_publisher<nav2_msgs::msg::VoxelGrid>("voxel_grid", 1);
@@ -153,6 +181,11 @@ void IntensityVoxelLayer::updateBounds(
     raytraceFreespace(obs, min_x, min_y, max_x, max_y);
   }
 
+  tunnel_filter_polygon_global_.clear();
+  if (tunnel_filter_enabled_) {
+    tunnel_filter_polygon_global_ = transformTunnelPolygonToGlobal();
+  }
+
   // place the new obstacles into a priority queue... each with a priority of zero to begin with
   for (const auto & obs : observations) {
     double sq_obstacle_max_range = obs.obstacle_max_range_ * obs.obstacle_max_range_;
@@ -172,6 +205,12 @@ void IntensityVoxelLayer::updateBounds(
 
       // if the intensity is not in the range we want, we won't add it
       if (*it_i < min_obstacle_intensity_ || *it_i > max_obstacle_intensity_) {
+        continue;
+      }
+
+      if (!tunnel_filter_polygon_global_.empty() &&
+          isInTunnelFilterRegion(px, py, tunnel_filter_polygon_global_))
+      {
         continue;
       }
 
@@ -243,6 +282,58 @@ void IntensityVoxelLayer::updateBounds(
   }
 
   updateFootprint(robot_x, robot_y, robot_yaw, min_x, min_y, max_x, max_y);
+  applyCenterlineAttraction(min_x, min_y, max_x, max_y);
+}
+
+void IntensityVoxelLayer::applyCenterlineAttraction(
+  double * min_x, double * min_y, double * max_x, double * max_y)
+{
+  if (!centerline_attract_enabled_ || cl_half_width_ <= 0.0) {
+    return;
+  }
+  const double vx = cl_x2_ - cl_x1_;
+  const double vy = cl_y2_ - cl_y1_;
+  const double len2 = vx * vx + vy * vy;
+  if (len2 < 1e-9) {
+    return;
+  }
+  const double xmin = std::min(cl_x1_, cl_x2_) - cl_half_width_;
+  const double xmax = std::max(cl_x1_, cl_x2_) + cl_half_width_;
+  const double ymin = std::min(cl_y1_, cl_y2_) - cl_half_width_;
+  const double ymax = std::max(cl_y1_, cl_y2_) + cl_half_width_;
+  const int mx0 = std::max(0, static_cast<int>((xmin - origin_x_) / resolution_));
+  const int mx1 = std::min(static_cast<int>(size_x_) - 1,
+    static_cast<int>((xmax - origin_x_) / resolution_));
+  const int my0 = std::max(0, static_cast<int>((ymin - origin_y_) / resolution_));
+  const int my1 = std::min(static_cast<int>(size_y_) - 1,
+    static_cast<int>((ymax - origin_y_) / resolution_));
+  for (int my = my0; my <= my1; ++my) {
+    for (int mx = mx0; mx <= mx1; ++mx) {
+      double wx = 0.0, wy = 0.0;
+      mapToWorld(static_cast<unsigned int>(mx), static_cast<unsigned int>(my), wx, wy);
+      double t = ((wx - cl_x1_) * vx + (wy - cl_y1_) * vy) / len2;
+      if (t < 0.0 || t > 1.0) {
+        continue;
+      }
+      const double px = cl_x1_ + t * vx;
+      const double py = cl_y1_ + t * vy;
+      const double d = std::hypot(wx - px, wy - py);
+      if (d >= cl_half_width_) {
+        continue;
+      }
+      const double ratio = d / cl_half_width_;
+      const double raw = std::min(250.0, cl_max_cost_ * ratio);
+      if (raw <= 0.5) {
+        continue;
+      }
+      const unsigned char penalty = static_cast<unsigned char>(raw);
+      const unsigned int idx = getIndex(static_cast<unsigned int>(mx), static_cast<unsigned int>(my));
+      if (penalty > costmap_[idx]) {
+        costmap_[idx] = penalty;
+        touch(wx, wy, min_x, min_y, max_x, max_y);
+      }
+    }
+  }
 }
 
 void IntensityVoxelLayer::updateOrigin(double new_origin_x, double new_origin_y)
@@ -255,6 +346,80 @@ void IntensityVoxelLayer::updateOrigin(double new_origin_x, double new_origin_y)
   // update the origin with the appropriate world coordinates
   origin_x_ = origin_x_ + cell_ox * resolution_;
   origin_y_ = origin_y_ + cell_oy * resolution_;
+}
+
+std::vector<geometry_msgs::msg::Point> IntensityVoxelLayer::transformTunnelPolygonToGlobal() const
+{
+  std::vector<geometry_msgs::msg::Point> out;
+  if (global_frame_ == "map" || global_frame_.empty()) {
+    return tunnel_filter_polygon_map_;
+  }
+  if (tf_ == nullptr) {
+    return out;
+  }
+  try {
+    const auto tf_stamped = tf_->lookupTransform(
+      global_frame_, "map", tf2::TimePointZero, tf2::durationFromSec(0.05));
+    for (const auto & p_map : tunnel_filter_polygon_map_) {
+      geometry_msgs::msg::PointStamped in, transformed;
+      in.header.frame_id = "map";
+      in.header.stamp = tf_stamped.header.stamp;
+      in.point = p_map;
+      tf2::doTransform(in, transformed, tf_stamped);
+      out.push_back(transformed.point);
+    }
+  } catch (const tf2::TransformException & ex) {
+    RCLCPP_WARN_THROTTLE(
+      logger_, *clock_, 2000, "%s: tunnel filter TF %s<-map failed: %s",
+      name_.c_str(), global_frame_.c_str(), ex.what());
+    out.clear();
+  }
+  return out;
+}
+
+bool IntensityVoxelLayer::isInTunnelFilterRegion(
+  double x, double y, const std::vector<geometry_msgs::msg::Point>& polygon) const
+{
+  if (polygon.size() < 3) {
+    return false;
+  }
+  // point inside polygon test
+  bool inside = false;
+  const size_t n = polygon.size();
+  for (size_t i = 0, j = n - 1; i < n; j = i++) {
+    const double xi = polygon[i].x, yi = polygon[i].y;
+    const double xj = polygon[j].x, yj = polygon[j].y;
+    const bool intersect =
+      ((yi > y) != (yj > y)) &&
+      (x < (xj - xi) * (y - yi) / ((yj - yi) + 1e-12) + xi);
+    if (intersect) {
+      inside = !inside;
+    }
+  }
+  if (inside) {
+    return true;
+  }
+  if (tunnel_filter_margin_ <= 0.0) {
+    return false;
+  }
+  // distance to polygon boundary edges <= margin
+  for (size_t i = 0, j = n - 1; i < n; j = i++) {
+    const double ax = polygon[j].x, ay = polygon[j].y;
+    const double bx = polygon[i].x, by = polygon[i].y;
+    const double abx = bx - ax, aby = by - ay;
+    const double denom = abx * abx + aby * aby;
+    double t = 0.0;
+    if (denom > 1e-12) {
+      t = ((x - ax) * abx + (y - ay) * aby) / denom;
+      t = std::max(0.0, std::min(1.0, t));
+    }
+    const double px = ax + t * abx;
+    const double py = ay + t * aby;
+    if (std::hypot(x - px, y - py) <= tunnel_filter_margin_) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Ray casting algorithm to check if a point is inside a polygon

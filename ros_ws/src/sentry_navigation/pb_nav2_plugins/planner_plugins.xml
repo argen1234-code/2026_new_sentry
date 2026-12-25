@@ -1,0 +1,9 @@
+<class_libraries>
+  <library path="escape_theta_star_planner">
+    <class name="pb_nav2_plugins/EscapeThetaStarPlanner"
+           type="pb_nav2_plugins::EscapeThetaStarPlanner"
+           base_class_type="nav2_core::GlobalPlanner">
+      <description>ThetaStar planner that temporarily clears lethal start cell to escape.</description>
+    </class>
+  </library>
+</class_libraries>

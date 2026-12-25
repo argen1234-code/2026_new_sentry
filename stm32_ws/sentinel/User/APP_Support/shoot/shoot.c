@@ -10,6 +10,8 @@
 
 #include "fdcan.h"
 #include "gimbal_behaviour.h"
+#include "../mode/mode_manager.h"
+#include "../common/vehicle_cmd.h"
 #include "detect_task.h"
 
 #if (ROBOT_FRICTION == ROBOT_FRICTION_3508)
@@ -150,7 +152,10 @@ static void shoot_task_set_mode(shoot_task_control_t *control)
         return;
     }
 
-    control->friction_enable = gimbal_friction_is_enabled();
+    {
+        const vehicle_cmd_t *cmd = vehicle_cmd_active();
+        control->friction_enable = ((cmd != 0) && (cmd->shooter_friction_enable != 0u)) ? 1u : 0u;
+    }
 
     if (control->friction_enable)
     {
@@ -419,7 +424,11 @@ static void shoot_task_control_strum(shoot_task_control_t *control)
         return;
     }
 
-    press_l = (control->rc->mouse.press_l != 0U) || gimbal_strum_is_enabled();
+    {
+        const vehicle_cmd_t *cmd = vehicle_cmd_active();
+        press_l = (control->rc->mouse.press_l != 0U) ||
+                  ((cmd != 0) && (cmd->shooter_strum_enable != 0u));
+    }
     heat_blocked = shoot_task_fire_heat_would_over_limit(control);
     now = HAL_GetTick();
     strum_ready = (control->mode == SHOOT_TASK_READY_FRIC) &&

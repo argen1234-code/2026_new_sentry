@@ -18,44 +18,11 @@ typedef enum
     GIMBAL_ABSOLUTE_ANGLE,
     GIMBAL_RELATIVE_ANGLE,
     GIMBAL_MOTIONLESS,
-    GIMBAL_SPIN,
     GIMBAL_AUTO_SENTINEL,
     GIMBAL_DEBUG,             // 自动哨兵调试模式
 } gimbal_behaviour_e;
 
-typedef enum
-{
-    GIMBAL_TOTAL_MOTIONLESS = 0,
-    GIMBAL_TOTAL_FOLLOW,
-    GIMBAL_TOTAL_SPIN,
-    GIMBAL_TOTAL_AUTO_SENTINEL,
-} gimbal_total_mode_e;
-
 extern volatile gimbal_behaviour_e gimbal_behaviour;
-
-#ifndef GIMBAL_SPIN_KEYBOARD
-#define GIMBAL_SPIN_KEYBOARD KEY_PRESSED_OFFSET_SHIFT
-#endif
-
-#ifndef GIMBAL_ZERO_KEYBOARD
-#define GIMBAL_ZERO_KEYBOARD KEY_PRESSED_OFFSET_X
-#endif
-
-#ifndef GIMBAL_RELATIVE_KEYBOARD
-#define GIMBAL_RELATIVE_KEYBOARD KEY_PRESSED_OFFSET_C
-#endif
-
-#ifndef GIMBAL_SPIN_SPEED
-#define GIMBAL_SPIN_SPEED 0.0f
-#endif
-
-#ifndef GIMBAL_AUTO_SENTINEL_REPEAT_WINDOW_MS
-#define GIMBAL_AUTO_SENTINEL_REPEAT_WINDOW_MS 500U
-#endif
-
-#ifndef GIMBAL_FRICTION_REPEAT_WINDOW_MS
-#define GIMBAL_FRICTION_REPEAT_WINDOW_MS 800U
-#endif
 
 #ifndef GIMBAL_YAW_ORIGIN_TOLERANCE
 #define GIMBAL_YAW_ORIGIN_TOLERANCE 0.015f
@@ -85,20 +52,15 @@ bool gimbal_cmd_to_chassis_stop(void);
   */
 bool gimbal_cmd_to_shoot_stop(void);
 
-gimbal_total_mode_e gimbal_total_mode_get(void);
 bool gimbal_roll_is_lifted(void);
 bool gimbal_roll_target_is_lifted(void);
 bool gimbal_roll_motion_is_active(void);
 bool gimbal_roll_control_is_allowed(void);
 bool gimbal_roll_safe_yaw_request_is_active(void);
 
-/** @brief 遥控接管等待中（主机动作尚未到位） */
-bool gimbal_takeover_pending_is_active(void);
 bool gimbal_small_yaw_control_is_allowed(void);
 void gimbal_roll_motion_complete(void);
 void gimbal_roll_motion_cancel(void);
-bool gimbal_friction_is_enabled(void);
-bool gimbal_strum_is_enabled(void);
 
 /**
   * @brief          更新云台行为状态机
@@ -143,10 +105,10 @@ void gimbal_relative_angle_control(float *yaw, float *pitch, gimbal_control_t *c
 void gimbal_motionless_control(float *yaw, float *pitch, gimbal_control_t *control);
 
 /**
-  * @brief          自旋模式云台角度增量生成
+  * @brief          自动哨兵扫描模式的云台手动输入生成
   * @retval         none
   */
-void gimbal_spin_control(float *yaw, float *pitch, gimbal_control_t *control);
+void gimbal_auto_sentinel_control(float *yaw, float *pitch, gimbal_control_t *control);
 
 
 /** @brief 按行为切换初始化航向和 pitch 目标，处理 roll 抬升后中位请求。 */

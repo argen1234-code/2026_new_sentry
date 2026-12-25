@@ -83,13 +83,18 @@ extern "C" {
  *   2 SPIN    小陀螺
  *   3 HOLD    驻守：AUTO_SENTINEL + 底盘小陀螺 + 小 yaw 扫描（需 roll 抬起）
  *   4 CRUISE  巡航：底盘只平移（锁航向）+ 大 yaw 由主机驱动（需 roll 抬起）
+ *   5 TUNNEL  过洞：roll 下放并保持，大 yaw 锁安全角，底盘平移 + 航向保持
+ *   6 TUNNEL_ALIGN 洞对准：roll 下放并保持，底盘平移 + 主动航向控制（可旋转对准）
  */
-#define LEGACY_HOST_MODE_STOP             0   /* -> GIMBAL_TOTAL_MOTIONLESS */
-#define LEGACY_HOST_MODE_FOLLOW           1   /* -> GIMBAL_TOTAL_FOLLOW */
+#define LEGACY_HOST_MODE_STOP             0   /* -> 姿态保持停止（roll 保持目标，大 yaw 零速） */
+#define LEGACY_HOST_MODE_FOLLOW           1   /* -> 云台 FOLLOW + 底盘跟随/锁航向 */
 #define LEGACY_HOST_MODE_TRANSLATE        LEGACY_HOST_MODE_FOLLOW  /* 兼容旧名 */
-#define LEGACY_HOST_MODE_SPIN             2   /* -> GIMBAL_TOTAL_SPIN（需 roll 已抬起） */
+#define LEGACY_HOST_MODE_SPIN             2   /* -> 云台 SPIN + 底盘 SPIN（需 roll 已抬起） */
 #define LEGACY_HOST_MODE_HOLD             3   /* 驻守：AUTO_SENTINEL（小 yaw 扫描）+ 底盘 CHASSIS_SPIN */
 #define LEGACY_HOST_MODE_CRUISE           4   /* 巡航：底盘 YAW_HOLD 只平移，大 yaw 由主机角速度驱动 */
+#define LEGACY_HOST_MODE_TUNNEL           5   /* 过洞：roll 下放保持，底盘平移 + 航向保持 */
+#define LEGACY_HOST_MODE_TUNNEL_ALIGN     6   /* 洞对准：roll 下放保持，底盘平移 + 主机角速度旋转对准 */
+#define LEGACY_HOST_MODE_TUNNEL_EXIT      7   /* 出洞过渡：主动锁 yaw、禁止平移，允许抬 roll */
 
 /* 协议版本（与 ROS 侧 PROTOCOL_VERSION 一致） */
 #define LEGACY_PROTOCOL_VERSION           1u

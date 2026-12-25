@@ -402,7 +402,7 @@ controller_server:
     progress_checker:
       plugin: "nav2_controller::SimpleProgressChecker"
       required_movement_radius: 0.1  # 原地转向时也允许控制器获得进展
-      movement_time_allowance: 10.0  # 增加到15秒，给转向留出足够时间
+      movement_time_allowance: 30.0  # 给洞口自动对准/收放 roll 留出时间，避免中途 progress abort
     general_goal_checker:
       stateful: True
       plugin: "nav2_controller::SimpleGoalChecker"
@@ -480,6 +480,9 @@ local_costmap:
         combination_method: 1
         use_footprint_filter: true
         footprint_padding: 0.02  # footprint 已含 2cm 余量，不再额外加 0.09
+        tunnel_filter_enabled: true
+        tunnel_filter_margin: 0.15
+        tunnel_filter_polygon: [-1.20, 0.93, -0.40, 0.93, -0.40, 3.03, -1.20, 3.03]
         mark_threshold: 0
         origin_z: 0.0
         unknown_threshold: 5
@@ -537,6 +540,17 @@ global_costmap:
         combination_method: 1
         use_footprint_filter: true
         footprint_padding: 0.02  # footprint 已含 2cm 余量，不再额外加 0.09
+        tunnel_filter_enabled: true
+        tunnel_filter_margin: 0.15
+        tunnel_filter_polygon: [-1.20, 0.93, -0.40, 0.93, -0.40, 3.03, -1.20, 3.03]
+        centerline_attract_enabled: false
+        # 洞轴中心线（map）：从起点侧延伸到洞外终点外侧
+        centerline_x1: -0.1790
+        centerline_y1: -0.4530
+        centerline_x2: -0.8970
+        centerline_y2: 3.8880
+        centerline_half_width: 0.65
+        centerline_max_cost: 220.0
         mark_threshold: 0
         origin_z: 0.0
         unknown_threshold: 5
@@ -593,7 +607,7 @@ planner_server:
       # 插件名必须与插件 XML 里的 name 完全一致：本机 nav2 1.1.20 声明的是
       # "nav2_theta_star_planner/ThetaStarPlanner"，写成 "::" 会 FATAL 并中止整个
       # lifecycle bringup（表现为 RViz 设目标点无反应）。
-      plugin: "nav2_theta_star_planner/ThetaStarPlanner"
+      plugin: "pb_nav2_plugins/EscapeThetaStarPlanner"
       how_many_corners: 8
       w_euc_cost: 1.0
       w_traversal_cost: 10.0

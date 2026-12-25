@@ -268,6 +268,7 @@ extern "C" {
 #define MAX_WHEEL_SPEED                   3.2f               // 单轮目标速度上限，单位 m/s
 #define CHASSIS_SPIN_SPEED                3.28f              // 小陀螺最高旋转角速度，单位 rad/s
 #define CHASSIS_SPIN_MIN_SPEED            2.2f               // 小陀螺正弦变速波谷角速度，单位 rad/s
+#define CHASSIS_SPIN_DIRECTION            (1.0f)             // 小陀螺方向：-1=俯视顺时针，+1=俯视逆时针
 #define CHASSIS_SPIN_PERIOD_MS            1000U              // 小陀螺正弦变速周期，单位 ms
 #define CHASSIS_SPIN_EXIT_WZ_FILTER_ALPHA 0.015f             // 小陀螺退出时跟随目标角速度的低通系数
 #define CHASSIS_SPIN_EXIT_WZ_EPS          0.15f              // 小陀螺退出过渡结束速度误差，单位 rad/s

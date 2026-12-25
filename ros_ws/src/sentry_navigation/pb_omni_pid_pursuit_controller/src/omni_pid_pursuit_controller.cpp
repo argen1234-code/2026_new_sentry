@@ -16,6 +16,7 @@
 
 #include <stdexcept>
 
+#include "nav2_costmap_2d/footprint_collision_checker.hpp"
 #include "nav2_util/geometry_utils.hpp"
 #include "nav2_util/node_utils.hpp"
 
@@ -324,7 +325,13 @@ geometry_msgs::msg::TwistStamped OmniPidPursuitController::computeVelocityComman
   unsigned char hit_cost = 0;
   unsigned int hit_mx = 0;
   unsigned int hit_my = 0;
-  if (!isCollisionDetected(
+  const bool start_in_collision = isFootprintInCollision(pose);
+  if (start_in_collision) {
+    RCLCPP_WARN_THROTTLE(
+      logger_, *(clock_), 1000,
+      "Start footprint collides with lethal/inscribed cost; continue driving to escape.");
+  }
+  if (start_in_collision || !isCollisionDetected(
       costmap_frame_local_plan, &hit_point, &hit_cost, &hit_mx, &hit_my)) {
     // 偏角超阈值时只转动；低于阈值时全向运动（x/y）同时持续修正朝向（w）
     cmd_vel.twist.linear.x = lin_vel * cos(theta_dist);
@@ -519,6 +526,25 @@ bool OmniPidPursuitController::transformPose(
     RCLCPP_ERROR(logger_, "Exception in transformPose: %s", ex.what());
   }
   return false;
+}
+
+bool OmniPidPursuitController::isFootprintInCollision(
+  const geometry_msgs::msg::PoseStamped & pose)
+{
+  geometry_msgs::msg::PoseStamped costmap_pose;
+  if (!transformPose(costmap_ros_->getGlobalFrameID(), pose, costmap_pose)) {
+    return false;
+  }
+  auto footprint = costmap_ros_->getRobotFootprint();
+  if (footprint.empty()) {
+    return false;
+  }
+  nav2_costmap_2d::FootprintCollisionChecker<nav2_costmap_2d::Costmap2D *> checker(
+    costmap_ros_->getCostmap());
+  const double yaw = tf2::getYaw(costmap_pose.pose.orientation);
+  const double cost = checker.footprintCostAtPose(
+    costmap_pose.pose.position.x, costmap_pose.pose.position.y, yaw, footprint);
+  return cost >= static_cast<double>(nav2_costmap_2d::INSCRIBED_INFLATED_OBSTACLE);
 }
 
 bool OmniPidPursuitController::isCollisionDetected(
