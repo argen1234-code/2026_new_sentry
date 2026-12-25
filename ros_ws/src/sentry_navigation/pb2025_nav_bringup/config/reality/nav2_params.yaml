@@ -487,7 +487,7 @@ local_costmap:
         footprint_padding: 0.02  # footprint 已含 2cm 余量，不再额外加 0.09
         tunnel_filter_enabled: true
         tunnel_filter_margin: 0.15
-        tunnel_filter_polygon: [-1.20, 0.93, -0.40, 0.93, -0.40, 3.03, -1.20, 3.03]
+        tunnel_filter_polygon: [-1.20, 0.55, 0.10, 0.55, -0.15, 3.60, -1.45, 3.60]
         # 洞2沿洞轴四边形，覆盖南段右偏通道（原矩形 x<=6.10 会漏右侧 6.1~6.5 的点）
         tunnel_filter_polygon_2: [5.45, 5.93, 6.55, 5.93, 6.25, 8.03, 5.15, 8.03]
         mark_threshold: 0
@@ -549,7 +549,7 @@ global_costmap:
         footprint_padding: 0.02  # footprint 已含 2cm 余量，不再额外加 0.09
         tunnel_filter_enabled: true
         tunnel_filter_margin: 0.15
-        tunnel_filter_polygon: [-1.20, 0.93, -0.40, 0.93, -0.40, 3.03, -1.20, 3.03]
+        tunnel_filter_polygon: [-1.20, 0.55, 0.10, 0.55, -0.15, 3.60, -1.45, 3.60]
         tunnel_filter_polygon_2: [5.45, 5.93, 6.55, 5.93, 6.25, 8.03, 5.15, 8.03]
         centerline_attract_enabled: false
         # 洞轴中心线（map）：从起点侧延伸到洞外终点外侧
